@@ -79,6 +79,7 @@ class World:
         self.last_blind = None  # when the sport's last blind play went out (posted or dry run)
         self.record_calls, self.record_rejects = [], set()
         self.recap_plays = []
+        self.slate_locked, self.slate_events = True, []
 
 
 def _play(n=1, **kw):
@@ -116,6 +117,8 @@ def world(monkeypatch):
     monkeypatch.setattr(runner, "_final_events", lambda conn, sport, now: w.final_events)
     monkeypatch.setattr(runner, "_receipt_candidates", lambda conn, sport, now: w.receipts)
     monkeypatch.setattr(content, "recap_plays", lambda conn, sport, day: [dict(p) for p in w.recap_plays] if day == DAY else [])
+    monkeypatch.setattr(runner, "_slate_locked", lambda conn, sport, day: w.slate_locked)
+    monkeypatch.setattr(runner, "_slate_events", lambda conn, sport, day: list(w.slate_events))
     monkeypatch.setattr(runner, "_assign_teams", lambda conn, sport, rows: None)
     monkeypatch.setattr(runner, "_box_line", lambda conn, sport, play: (None, None))
     def cheatsheet_rows(conn, sport, rows, exclude=frozenset()):
@@ -1017,3 +1020,29 @@ async def test_recap_splits_images_and_caps_at_four(world, monkeypatch):
     p = FakePoster()
     await step(LATE, p)
     assert p.calls[0][1] == [[b"i0", b"i1", b"i2", b"i3"]]
+
+
+async def test_recap_waits_for_every_game_of_the_slate_across_waves(world):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    ev = lambda eid, **kw: {"event_id": eid, "status": "final", "completed": True, **kw}
+    world.recap_plays = [_rp(n=1, wave=0)]
+    world.slate_events = [ev("e1"), ev("e9", status="scheduled", completed=False)]  # wave 1 not locked yet
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls == [] and world.ledger.statuses("recap") == {}
+    _posted(world, ("value", "value:nba:2026-11-16:1"))
+    world.recap_plays = [_rp(n=1, wave=0), _rp(n=2, wave=1, event_id="e9")]
+    await step(LATE, p)
+    assert p.calls == []  # wave 1's game still not final
+    world.slate_events = [ev("e1"), ev("e9"), ev("e8", status="postponed", completed=False)]
+    await step(LATE, p)
+    assert len(p.calls) == 1 and "Picks: 2-0 +2.00u" in p.calls[0][0][0]
+
+
+async def test_no_recap_for_a_slate_before_the_switch(world):
+    _posted(world, ("blind", "blind:nba:1"))
+    world.recap_plays = [_rp("blind", 1)]
+    world.slate_locked = False  # no edge_nightly_waves row: pre-switch
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls == [] and world.ledger.statuses("recap") == {}

@@ -115,15 +115,13 @@ async def test_social_step_end_to_end_dry_run(conn, monkeypatch):
         "blind:nba:2": "dry_run",                  # posted from edge_blind_plays, still +EV, 4 h to tip
         "cheatsheet:nba:2026-11-17": "skipped",    # one +EV prop is too thin for a sheet
         "receipt:blind:nba:1": "dry_run",          # the win
-        "recap:nba:2026-11-16": "dry_run",         # yesterday's slate: its one posted play is graded, game final
         "value:nba:2026-11-17:0": "dry_run",       # wave 0's locked picks, game not started
     }
     value = ledger.find(conn, "value", "value:nba:2026-11-17:0")
     assert value["text"].startswith("💰 Tonight's picks: 7:00 PM ET games (NBA)")
     assert bytes(value["image"]).startswith(b"\x89PNG")
-    recap = ledger.find(conn, "recap", "recap:nba:2026-11-16")
-    assert "Nov 16 recap (NBA)" in recap["text"] and "Blind plays: 1-0 +1.16u" in recap["text"]
-    assert bytes(recap["image"]).startswith(b"\x89PNG")
+    # yesterday's slate is graded and final but has no wave lock row (pre-switch): no recap
+    assert "recap:nba:2026-11-16" not in _statuses(conn)
     receipt = ledger.find(conn, "receipt", "receipt:blind:nba:1")
     assert "Blind Play #1 was A One" in receipt["text"]
     receipt_call = next(imgs for texts, imgs in p.calls if "CASHED" in texts[0])
@@ -131,11 +129,11 @@ async def test_social_step_end_to_end_dry_run(conn, monkeypatch):
     blind2 = ledger.find(conn, "blind", "blind:nba:2")
     assert "Blind Play #2" in blind2["text"] and "B Two" not in blind2["text"]
     n_calls = len(p.calls)
-    assert n_calls == 4  # blind #2, the value wave, the recap, the receipt (finals are off by default)
+    assert n_calls == 3  # blind #2, the value wave, the receipt (finals are off by default)
 
     await run(conn, NOW + timedelta(minutes=1), p)
     assert len(p.calls) == n_calls  # nothing posts twice
-    assert len(_statuses(conn)) == 6
+    assert len(_statuses(conn)) == 5
 
 
 class _LivePoster:

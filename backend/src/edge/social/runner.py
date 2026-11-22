@@ -261,6 +261,24 @@ def _receipt_candidates(conn, sport: str, now: datetime) -> list[dict]:
     return out
 
 
+def _slate_locked(conn, sport: str, day: date) -> bool:
+    """True when a per-game-picks wave lock row exists for the slate (pre-switch slates have none)."""
+    out = bool(nightly.locked_event_ids(conn, sport, day))
+    conn.rollback()
+    return out
+
+
+def _slate_events(conn, sport: str, day: date) -> list[dict]:
+    """Every game of the slate's ET day, whatever its status."""
+    lo, hi = nightly._day_bounds(day)
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT {_EVENT_COLS} FROM edge_events WHERE sport = %s AND commence_time >= %s
+                        AND commence_time < %s""", (SPORTS[sport].key, lo, hi))
+        rows = [dict(r) for r in cur.fetchall()]
+    conn.rollback()
+    return rows
+
+
 def _second_source(conn, sport: str, event: dict) -> tuple[int, int] | None:
     return (content.second_source_nba if sport == "nba" else content.second_source_nfl)(conn, event)
 
@@ -656,6 +674,11 @@ class _Pass:
             key = f"recap:{sport}:{day.isoformat()}"
             if self.settled("recap", key):
                 continue
+            if not _slate_locked(self.conn, sport, day):
+                continue  # a slate from before per-game picks: nothing new is posted for it
+            if any(not (e.get("completed") or safety.is_void_status(e.get("status")))
+                   for e in _slate_events(self.conn, sport, day)):
+                continue  # games still to play (or waves still to lock): the night is not over
             plays = [p for p in content.recap_plays(self.conn, sport, day) if self.recap_posted(sport, day, p)]
             if not plays:
                 continue
