@@ -100,8 +100,22 @@ def test_init_edge_tables_creates_missing_edge_tables_and_columns_only():
 
 
 def test_nightly_wave_column_and_table_exist():
-    """Per-game picks lock per tip wave: legs carry a wave, and each locked wave is recorded once."""
-    from src.database import init_edge_tables
+    """Per-game picks lock per tip wave. Production already has edge_nightly_legs without `wave`,
+    so the column must arrive through EDGE_COLUMN_MIGRATIONS, and the waves table through create_all."""
+    from sqlalchemy import create_engine
+
+    from src.database import Base, init_edge_tables
+    import src.models  # noqa: F401  registers the tables
+
+    sync = create_engine(URL)
+    edge = [t for n, t in Base.metadata.tables.items() if n.startswith("edge_")]
+    Base.metadata.create_all(sync, tables=edge)
+    sync.dispose()
+    conn = psycopg2.connect(URL)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("ALTER TABLE edge_nightly_legs DROP COLUMN IF EXISTS wave")
+    cur.execute("DROP TABLE IF EXISTS edge_nightly_waves")
 
     async def run():
         engine = _engine()
@@ -110,10 +124,8 @@ def test_nightly_wave_column_and_table_exist():
         finally:
             await engine.dispose()
 
-    asyncio.run(run())
-    conn = psycopg2.connect(URL)
-    conn.autocommit = True
-    cur = conn.cursor()
+    added, skipped = asyncio.run(run())
+    assert ("edge_nightly_legs", "wave") in added and skipped == []
     cur.execute(
         "SELECT 1 FROM information_schema.columns WHERE table_name='edge_nightly_legs' AND column_name='wave'"
     )
