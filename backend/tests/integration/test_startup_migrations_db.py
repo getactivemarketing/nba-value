@@ -97,3 +97,32 @@ def test_init_edge_tables_creates_missing_edge_tables_and_columns_only():
     cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name='edge_opportunities' AND column_name='tags'")
     assert cur.fetchone() == (1,)
     setup.close()
+
+
+def test_nightly_wave_column_and_table_exist():
+    """Per-game picks lock per tip wave: legs carry a wave, and each locked wave is recorded once."""
+    from src.database import init_edge_tables
+
+    async def run():
+        engine = _engine()
+        try:
+            return await init_edge_tables(engine)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+    conn = psycopg2.connect(URL)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_name='edge_nightly_legs' AND column_name='wave'"
+    )
+    assert cur.fetchone() == (1,)
+    cur.execute("SELECT to_regclass('edge_nightly_waves')")
+    assert cur.fetchone() == ("edge_nightly_waves",)
+    cur.execute(
+        "SELECT 1 FROM pg_constraint WHERE conname='uq_edge_nightly_waves' AND contype='u'"
+        " AND conrelid='edge_nightly_waves'::regclass"
+    )
+    assert cur.fetchone() == (1,)
+    conn.close()

@@ -162,6 +162,21 @@ class EdgeNightlyLeg(Base):
     ev: Mapped[float] = mapped_column(Numeric(7, 5), nullable=False)
     n_books: Mapped[int] = mapped_column(Integer, nullable=False)
     form: Mapped[dict | None] = mapped_column(JSONB)
+    wave: Mapped[int | None] = mapped_column(Integer)  # tip wave the pick was locked in (per-game picks)
+
+
+class EdgeNightlyWave(Base):
+    """One row per locked tip wave: which games it covered and how many picks it produced."""
+    __tablename__ = "edge_nightly_waves"
+    __table_args__ = (UniqueConstraint("sport", "slate_date", "wave", name="uq_edge_nightly_waves"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    sport: Mapped[str] = mapped_column(String(8), nullable=False)
+    slate_date: Mapped[date] = mapped_column(Date, nullable=False)
+    wave: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_tip: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    locked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    event_ids: Mapped[list] = mapped_column(JSONB, nullable=False)  # list[str]
+    picks: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class EdgeEmailSignup(Base):

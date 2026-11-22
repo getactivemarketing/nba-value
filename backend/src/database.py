@@ -96,6 +96,8 @@ EDGE_COLUMN_MIGRATIONS = [
     # Social autopost: BDL final scores, the independent source a recap's score is checked against.
     ("edge_nfl_games", "home_score", "INTEGER"),
     ("edge_nfl_games", "away_score", "INTEGER"),
+    # Per-game picks: the tip wave a nightly leg was locked in.
+    ("edge_nightly_legs", "wave", "INTEGER"),
 ]
 
 
