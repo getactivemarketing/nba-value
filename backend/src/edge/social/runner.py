@@ -629,8 +629,12 @@ class _Pass:
         for p in content.posted_plays(self.conn, event["event_id"]):
             if p.get("sport") != sport:
                 continue
-            key = (("blind", f"blind:{sport}:{p['n']}") if p["kind"] == "blind"
-                   else ("value", f"value:{sport}:{slate.isoformat()}"))
+            if p["kind"] == "blind":
+                key = ("blind", f"blind:{sport}:{p['n']}")
+            elif p.get("wave") is None:  # legacy Top 5: one post per slate
+                key = ("value", f"value:{sport}:{slate.isoformat()}")
+            else:
+                key = ("value", f"value:{sport}:{slate.isoformat()}:{p['wave']}")
             if self.was_posted(*key):
                 out.append(p)
         return out

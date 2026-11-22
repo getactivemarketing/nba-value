@@ -194,7 +194,7 @@ def posted_plays(conn, event_id: str) -> list[dict]:
         out += [{**dict(r), "kind": "blind", "bet": views.describe(r["market"], r["player"], r["side"], float(r["line"]), "", "")}
                 for r in cur.fetchall()]
         cur.execute(f"""SELECT x.sport, x.rank AS n, x.market, x.market_label, x.player, x.side, x.line,
-                               x.price, x.bet, res.result FROM edge_nightly_legs x {_RESULT}
+                               x.price, x.bet, x.wave, res.result FROM edge_nightly_legs x {_RESULT}
                         WHERE x.event_id = %s AND x.kind = 'top' ORDER BY x.slate_date, x.rank""", (event_id,))
         out += [{**dict(r), "kind": "value"} for r in cur.fetchall()]
     conn.rollback()

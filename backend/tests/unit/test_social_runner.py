@@ -410,6 +410,27 @@ async def test_final_ignores_plays_that_were_never_posted(world, monkeypatch):
     assert world.ledger.statuses("final") == {}
 
 
+def _value_play(wave, **kw):
+    return {"kind": "value", "sport": "nba", "n": 0, "player": "C Three", "market": "player_points",
+            "market_label": "Points", "side": "over", "line": 18.5, "price": 105, "result": "win",
+            "profit_units": 1.05, "wave": wave, **kw}
+
+
+@pytest.mark.parametrize("wave, posted_key, included", [
+    (0, "value:nba:2026-11-16:0", True),
+    (1, "value:nba:2026-11-16:0", False),   # this wave's post never went out
+    (None, "value:nba:2026-11-16", True),   # legacy Top 5 keeps the per-slate key
+])
+async def test_finals_include_value_legs_by_their_wave_post(world, monkeypatch, wave, posted_key, included):
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,final,receipt")
+    world.ledger.rows[("value", posted_key)] = {"id": 99, "status": "posted", "image": None, "post_url": None}
+    world.final_events = [_event()]
+    monkeypatch.setattr(content, "posted_plays", lambda conn, eid: [_value_play(wave)])
+    monkeypatch.setattr(content, "team_records", lambda conn, sport, start: {})
+    await step(TIP + timedelta(hours=3), FakePoster())
+    assert world.ledger.statuses("final") == ({"final:e1": "posted"} if included else {})
+
+
 def _receipt(**kw):
     return {"kind": "blind", "sport": "nba", "n": 1, "rank": None, "slate_date": DAY, "event_id": "e1",
             "player": "A One", "market": "player_points", "market_label": "Points", "side": "over", "line": 20.5,
