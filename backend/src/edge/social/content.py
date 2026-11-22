@@ -70,6 +70,19 @@ def final_text(sport: str, event: dict, w: int, l: int, pushes: int, units: floa
             f"#{sport.upper()} #{nickname(away)} #{nickname(home)}\n\n{link('/', 'final')}")
 
 
+def recap_text(sport: str, slate: date, picks: tuple[int, int, int, float],
+               blind: tuple[int, int, int, float]) -> str:
+    """Nightly recap: a record + units line per group that has graded plays (wins and losses alike)."""
+    def line(label: str, rec: tuple[int, int, int, float]) -> str | None:
+        w, l, p, units = rec
+        if not w + l + p:
+            return None
+        return f"{label}: {w}-{l}" + (f"-{p}" if p else "") + f" {units:+.2f}u"
+    lines = [x for x in (line("Picks", picks), line("Blind plays", blind)) if x]
+    head = f"📊 {slate.strftime('%b')} {slate.day} recap ({sport.upper()})"
+    return "\n\n".join([head] + (["\n".join(lines)] if lines else []) + [link("/", "recap")])
+
+
 def blind_receipt_text(n: int, name: str, price: int, sport: str, post_url: str | None = None) -> str:
     url = post_url or link(f"/blind/{sport.lower()}/{n}", "receipt")
     before = "before kickoff" if sport.lower() == "nfl" else "before tip"
@@ -210,6 +223,49 @@ def posted_plays(conn, event_id: str) -> list[dict]:
         p["line"], p["price"] = float(p["line"]), int(p["price"])
         p["profit_units"] = round(profit_units(p["result"], p["price"]), 4) if p["result"] else None
     return out
+
+
+_EVENT_COLS = "event_id, home_team, away_team, commence_time, status, completed, home_score, away_score"
+
+
+def recap_plays(conn, sport: str, slate: date) -> list[dict]:
+    """Every pick (per-wave legs, `wave` set) and blind play of a slate with its result and its game
+    (`event`, `event_status`). Posting is the caller's business: this lists what was eligible.
+    Blind plays come first; a pick that is also a blind play is listed once, as blind."""
+    ev = ", ".join(f"e.{c} AS ev_{c}" for c in _EVENT_COLS.split(", "))
+    out: list[dict] = []
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT x.n, x.event_id, x.market, x.market_label, x.player, x.side, x.line, x.book, x.price,
+                               x.commence_time, NULL::int AS wave, res.result, {ev}
+                        FROM edge_blind_plays x {_RESULT} LEFT JOIN edge_events e ON e.event_id = x.event_id
+                        WHERE x.sport = %s AND x.slate_date = %s ORDER BY x.n""", (sport, slate))
+        out += [{**dict(r), "kind": "blind"} for r in cur.fetchall()]
+        cur.execute(f"""SELECT x.rank AS n, x.event_id, x.market, x.market_label, x.player, x.side, x.line, x.book,
+                               x.price, x.commence_time, x.bet, x.wave, res.result, {ev}
+                        FROM edge_nightly_legs x {_RESULT} LEFT JOIN edge_events e ON e.event_id = x.event_id
+                        WHERE x.sport = %s AND x.slate_date = %s AND x.kind = 'top' AND x.wave IS NOT NULL
+                        ORDER BY x.wave, x.rank""", (sport, slate))
+        out += [{**dict(r), "kind": "pick"} for r in cur.fetchall()]
+    conn.rollback()
+    seen: set[tuple] = set()
+    plays = []
+    for p in out:
+        key = (p["event_id"], p["market"], p["player"], p["side"], float(p["line"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        p["event"] = ({c: p.pop(f"ev_{c}") for c in _EVENT_COLS.split(", ")}
+                      if p.get("ev_event_id") is not None else None)
+        for c in _EVENT_COLS.split(", "):
+            p.pop(f"ev_{c}", None)
+        p["event_status"] = p["event"]["status"] if p["event"] else None
+        p["matchup"] = f"{p['event']['away_team']} @ {p['event']['home_team']}" if p["event"] else None
+        p["line"], p["price"] = float(p["line"]), int(p["price"])
+        if p["kind"] == "blind":
+            p["bet"] = views.describe(p["market"], p["player"], p["side"], p["line"], "", "")
+        p["profit_units"] = round(profit_units(p["result"], p["price"]), 4) if p["result"] else None
+        plays.append(p)
+    return plays
 
 
 def record_line(plays: list[dict]) -> tuple[int, int, int, float]:

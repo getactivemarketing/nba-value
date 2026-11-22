@@ -78,6 +78,7 @@ class World:
         self.blind_players_today, self.cheatsheet_exclude = set(), None
         self.last_blind = None  # when the sport's last blind play went out (posted or dry run)
         self.record_calls, self.record_rejects = [], set()
+        self.recap_plays = []
 
 
 def _play(n=1, **kw):
@@ -114,6 +115,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runner, "_today_teams", lambda conn, sport, day: set())
     monkeypatch.setattr(runner, "_final_events", lambda conn, sport, now: w.final_events)
     monkeypatch.setattr(runner, "_receipt_candidates", lambda conn, sport, now: w.receipts)
+    monkeypatch.setattr(content, "recap_plays", lambda conn, sport, day: [dict(p) for p in w.recap_plays] if day == DAY else [])
     monkeypatch.setattr(runner, "_assign_teams", lambda conn, sport, rows: None)
     monkeypatch.setattr(runner, "_box_line", lambda conn, sport, play: (None, None))
     def cheatsheet_rows(conn, sport, rows, exclude=frozenset()):
@@ -140,6 +142,7 @@ def world(monkeypatch):
         w.blind_plays.extend(_play(n, player=p["player"], event_id=p["event_id"]) for n, p in zip(ns, ok))
         return ns
     monkeypatch.setattr(blind, "record", record)
+    monkeypatch.setattr(cards, "render_recap", lambda *a, **k: [b"png:render_recap"])
     for name in ("render_blind", "render_cheatsheet", "render_final", "render_receipt"):
         monkeypatch.setattr(cards, name, lambda *a, _n=name, **k: f"png:{_n}".encode())
     monkeypatch.setattr(cards, "render_value", lambda *a, **k: [b"png:render_value"])
@@ -891,3 +894,126 @@ async def test_nothing_recorded_outside_the_window_or_inside_the_gap(world, open
     world.last_blind = opens + timedelta(hours=1)
     await step(opens + timedelta(hours=1, minutes=19), FakePoster())
     assert world.record_calls == [] and world.recorded == []
+
+
+# ---- nightly recap ----------------------------------------------------------------------------
+
+def _rp(kind="pick", n=1, wave=0, result="win", status="final", completed=True, event_id="e1", **kw):
+    units = {"win": 1.0, "loss": -1.0}.get(result)
+    return {"kind": kind, "n": n, "wave": wave if kind == "pick" else None, "bet": f"P{n} Over 1.5 Points",
+            "player": f"P{n}", "market": "player_points", "market_label": "Points", "side": "over", "line": 1.5,
+            "price": 100, "book": "fanduel", "event_id": event_id, "commence_time": TIP,
+            "matchup": "Detroit Pistons @ Boston Celtics", "result": result, "profit_units": units,
+            "event_status": status,
+            "event": {"event_id": event_id, "home_team": "Boston Celtics", "away_team": "Detroit Pistons",
+                      "commence_time": TIP, "status": status, "completed": completed, "home_score": 110,
+                      "away_score": 104}, **kw}
+
+
+def _posted(world, *keys):
+    for kind, key in keys:
+        world.ledger.rows[(kind, key)] = {"id": 900 + len(world.ledger.rows), "status": "posted", "image": None,
+                                          "post_url": None}
+
+
+LATE = TIP + timedelta(hours=4)  # 11:30 PM ET 11/16
+
+
+async def test_recap_waits_until_every_play_is_graded_and_final(world):
+    _posted(world, ("value", "value:nba:2026-11-16:0"), ("blind", "blind:nba:1"))
+    world.recap_plays = [_rp(), _rp("blind", 1, result=None)]
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls == []  # one play still ungraded
+    world.recap_plays = [_rp(), _rp("blind", 1, result="loss", completed=False, event_id="e2")]
+    await step(LATE, p)
+    assert p.calls == []  # graded but the game is not completed
+    world.recap_plays = [_rp(), _rp("blind", 1, result="loss")]
+    world.second = (110, 103)
+    await step(LATE, p)
+    assert p.calls == []  # second source disagrees
+    world.second = None
+    await step(LATE, p)
+    assert world.ledger.statuses("recap") == {"recap:nba:2026-11-16": "posted"}
+    await step(LATE, p)
+    assert len(p.calls) == 1  # once
+
+
+async def test_recap_shows_losses_and_totals(world, monkeypatch):
+    _posted(world, ("value", "value:nba:2026-11-16:0"), ("value", "value:nba:2026-11-16:1"), ("blind", "blind:nba:1"))
+    world.recap_plays = [_rp(n=1), _rp(n=2, wave=1, result="loss"), _rp("blind", 1, result="loss")]
+    seen = []
+    monkeypatch.setattr(cards, "render_recap", lambda sport, slate, plays, faces, **k: seen.append(plays) or [b"a", b"b"])
+    p = FakePoster()
+    await step(LATE, p)
+    texts, images = p.calls[0]
+    assert "Picks: 1-1 +0.00u" in texts[0] and "Blind plays: 0-1 -1.00u" in texts[0] and "Nov 16 recap (NBA)" in texts[0]
+    assert images == [[b"a", b"b"]]
+    assert [x["result"] for x in seen[0]] == ["win", "loss", "loss"]  # losses on the card too
+
+
+async def test_recap_treats_postponed_games_as_void(world, monkeypatch):
+    _posted(world, ("value", "value:nba:2026-11-16:0"), ("blind", "blind:nba:1"))
+    seen = []
+    monkeypatch.setattr(cards, "render_recap", lambda sport, slate, plays, faces, **k: seen.append(plays) or [b"a"])
+    world.recap_plays = [_rp(), _rp("blind", 1, result=None, status="postponed", completed=False, event_id="e2"),
+                         _rp("pick", 3, result=None, status="unavailable", completed=False, event_id="e3")]
+    p = FakePoster()
+    await step(LATE, p)
+    assert len(p.calls) == 1
+    assert [x["result"] for x in seen[0]] == ["win", "void", "void"]
+    assert "Picks: 1-0 +1.00u" in p.calls[0][0][0] and "Blind" not in p.calls[0][0][0]
+
+
+async def test_recap_with_only_void_plays_still_posts_without_totals_line(world):
+    _posted(world, ("blind", "blind:nba:1"))
+    world.recap_plays = [_rp("blind", 1, result=None, status="cancelled", completed=False)]
+    p = FakePoster()
+    await step(LATE, p)
+    assert len(p.calls) == 1
+
+
+async def test_recap_after_midnight_uses_yesterdays_slate(world):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    world.recap_plays = [_rp()]
+    p = FakePoster()
+    await step(TIP + timedelta(hours=7), p)  # 2:30 AM ET 11/17
+    assert world.ledger.statuses("recap") == {"recap:nba:2026-11-16": "posted"}
+    assert "Nov 16 recap" in p.calls[0][0][0]
+
+
+async def test_recap_gives_up_after_yesterday(world):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    world.recap_plays = [_rp()]
+    p = FakePoster()
+    await step(TIP + timedelta(days=2), p)
+    assert p.calls == []
+
+
+async def test_no_recap_when_nothing_was_posted(world):
+    world.recap_plays = [_rp(), _rp("blind", 1)]  # no ledger rows: neither original post went out
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls == [] and world.ledger.statuses("recap") == {}
+    _posted(world, ("blind", "blind:nba:1"))
+    await step(LATE, p)
+    assert len(p.calls) == 1  # only the posted blind play is on it
+
+
+async def test_recap_is_exempt_from_the_hourly_cap_and_can_be_switched_off(world, monkeypatch):
+    assert "recap" in ledger.HOURLY_CAP_EXEMPT
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    world.recap_plays = [_rp()]
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind")
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls == []
+
+
+async def test_recap_splits_images_and_caps_at_four(world, monkeypatch):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    world.recap_plays = [_rp(n=i) for i in range(1, 6)]
+    monkeypatch.setattr(cards, "render_recap", lambda *a, **k: [b"i%d" % i for i in range(6)])
+    p = FakePoster()
+    await step(LATE, p)
+    assert p.calls[0][1] == [[b"i0", b"i1", b"i2", b"i3"]]

@@ -347,3 +347,25 @@ def test_blind_card_draws_no_identity(drawn):
                  "Josh", "Allen", "BUF", "KC", "Kansas", "Chiefs", "Buffalo", "Bills"]
     for word in forbidden:
         assert word not in joined and word.upper() not in joined, word
+
+
+# ---- nightly recap ----------------------------------------------------------------------------
+
+def _recap_play(i, result="win", kind="pick"):
+    return {**PLAY, "kind": kind, "n": i, "player": f"Player Number {i}", "result": result,
+            "profit_units": {"win": 1.16, "loss": -1.0}.get(result)}
+
+
+def test_recap_shows_wins_losses_pushes_and_void_on_one_image():
+    plays = [_recap_play(1), _recap_play(2, "loss"), _recap_play(3, "push"), _recap_play(4, "void"),
+             _recap_play(5, kind="blind")]
+    check_all(timed(cards.render_recap, "nba", SLATE, plays, {}))
+    assert len(cards.render_recap("nba", SLATE, plays, {})) == 1
+
+
+def test_recap_splits_over_ten_rows_and_handles_none():
+    pages = cards.render_recap("nba", SLATE, [_recap_play(i) for i in range(1, 24)], {})
+    assert len(pages) == 3
+    check_all(pages)
+    assert len(cards.render_recap("nba", SLATE, [_recap_play(i) for i in range(1, 11)], {})) == 1
+    check_all(cards.render_recap("nba", SLATE, [], None))

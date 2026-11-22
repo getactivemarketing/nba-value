@@ -186,3 +186,14 @@ def test_cheatsheet_excludes_todays_blind_play_players():
     out = content.cheatsheet_rows(rows, g, exclude_players={"P0"})
     assert len(out) == 6 and "P0" not in {r["player"] for r in out}
     assert content.cheatsheet_rows(rows, g, exclude_players={"P0", "P1"}) == []  # the 6-row minimum counts after
+
+
+# ---- nightly recap ----------------------------------------------------------------------------
+
+def test_recap_text_lists_both_groups_and_skips_an_empty_one():
+    both = content.recap_text("nba", date(2026, 11, 18), (5, 3, 0, 1.6), (2, 1, 0, 0.9))
+    assert both.startswith("📊 Nov 18 recap (NBA)\n\nPicks: 5-3 +1.60u\nBlind plays: 2-1 +0.90u\n\n")
+    assert "utm_campaign=recap" in both
+    picks_only = content.recap_text("nba", date(2026, 11, 8), (1, 2, 1, -1.25), (0, 0, 0, 0.0))
+    assert "Picks: 1-2-1 -1.25u" in picks_only and "Blind" not in picks_only and picks_only.count("\n\n") == 2
+    assert "Picks:" not in content.recap_text("nba", date(2026, 11, 8), (0, 0, 0, 0.0), (1, 0, 0, 1.0))

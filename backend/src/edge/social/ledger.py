@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 _FINISH_STATUSES = frozenset({"posted", "dry_run", "skipped", "failed", "unknown"})
 COUNTED_AS_POSTED = ("posted", "pending", "unknown")  # what the brakes count
-HOURLY_CAP_EXEMPT = ("final", "receipt")  # kinds only the daily cap counts
+HOURLY_CAP_EXEMPT = ("final", "receipt", "recap")  # kinds only the daily cap counts
 
 
 @dataclass(frozen=True)

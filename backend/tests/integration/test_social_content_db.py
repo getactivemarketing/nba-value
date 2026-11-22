@@ -173,3 +173,37 @@ def test_posted_plays_carry_market_label_onto_the_final_card(conn, monkeypatch):
     cards.render_final(event, {}, {}, plays, {})
     text = "\n".join(drawn)
     assert "One O 20.5 Pts +116" in text and "Two O 5.5 Reb -110" in text
+
+
+def test_recap_plays_reads_picks_and_blind_plays(conn):
+    with conn.cursor() as cur:
+        ev_row(cur, "e1", "basketball_nba", "Boston Celtics", "Detroit Pistons", 110, 104, day=date(2026, 11, 17))
+        ev_row(cur, "e2", "basketball_nba", "Miami Heat", "Orlando Magic", None, None, completed=False,
+               status="postponed", day=date(2026, 11, 17))
+        cur.execute("""INSERT INTO edge_blind_plays (sport, n, slate_date, event_id, market, market_label, player,
+                       side, line, book, price, fair_prob, ev, n_books, commence_time, created_at)
+                       VALUES ('nba',4,%s,'e1','player_points','Points','A One','over',20.5,'fanduel',116,0.49,0.1,9,%s,%s),
+                              ('nba',5,%s,'e2','player_points','Points','Z Other','over',9.5,'fanduel',110,0.49,0.1,9,%s,%s),
+                              ('nba',6,%s,'e1','player_points','Points','Other Day','over',9.5,'fanduel',110,0.49,0.1,9,%s,%s)""",
+                    (DAY, TIP, NOW, DAY, TIP, NOW, DAY + timedelta(days=1), TIP, NOW))
+        for kind, rank, wave, player, mkt in (("top", 0, 0, "B Two", "player_rebounds"), ("top", 1, 1, "D Four", "player_assists"),
+                                              ("top", 2, None, "Legacy", "player_points"),
+                                              ("parlay", 0, 0, "C Three", "player_points")):
+            cur.execute("""INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, wave, locked_at, event_id, matchup,
+                           commence_time, market, market_label, player, side, line, bet, book, price, fair_prob, ev, n_books)
+                           VALUES ('nba',%s,%s,%s,%s,%s,'e1','D @ B',%s,%s,'Rebounds',%s,'under',5.5,'bet','fanduel',-110,
+                                   0.55,0.05,8)""", (DAY, kind, rank, wave, NOW, TIP, mkt, player))
+        cur.execute("""INSERT INTO edge_opportunities (event_id, market, player, side, line, book, price, fair_prob,
+                       ev, max_ev, n_books, devig_method, closing_done, result, first_seen_at, last_seen_at) VALUES ('e1','player_rebounds','B Two',
+                       'under',5.5,'betmgm',-110,0.49,0.1,0.1,9,'power',false,'loss',%s,%s)""", (NOW, NOW))
+    conn.commit()
+    plays = content.recap_plays(conn, "nba", DAY)
+    assert [(p["kind"], p["n"], p["player"], p["result"]) for p in plays] == [
+        ("blind", 4, "A One", None), ("blind", 5, "Z Other", None),
+        ("pick", 0, "B Two", "loss"), ("pick", 1, "D Four", None)]  # no legacy, parlay, or other-day rows
+    pick = plays[2]
+    assert pick["wave"] == 0 and pick["profit_units"] == pytest.approx(-1.0) and pick["event_status"] == "final"
+    assert pick["matchup"] == "Detroit Pistons @ Boston Celtics" and pick["bet"] == "bet"
+    assert plays[0]["bet"] == "A One Over 20.5 Points" and plays[0]["book"] == "fanduel"
+    assert plays[1]["event_status"] == "postponed" and plays[1]["event"]["completed"] is False
+    assert plays[0]["event"]["home_score"] == 110

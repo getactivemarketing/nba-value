@@ -687,6 +687,46 @@ def render_final(event: dict, records: dict, logos: dict[str, bytes | None], pla
     return _png(img)
 
 
+# ---- nightly recap ----------------------------------------------------------------------------
+
+RECAP_ROWS = 10
+
+
+def _total(label: str, rec: tuple[int, int, int, float]) -> str | None:
+    w, l, p, units = rec
+    return f"{label} {w}-{l}" + (f"-{p}" if p else "") + f" {units:+.1f}u" if w + l + p else None
+
+
+def render_recap(sport: str, slate: date, plays: list[dict], faces, *,
+                 logos: dict[str, bytes | None] | None = None) -> list[bytes]:
+    """Every posted pick and blind play of the night with its result (W/L/P/VOID, wins and losses
+    drawn alike) and the night's totals, 10 rows per image. Totals sit in each image's footer."""
+    plays = [{**p, "profit_units": _num(p.get("profit_units"))} for p in plays or []]
+    totals = " · ".join(t for t in (_total("Picks", record_line([p for p in plays if p.get("kind") != "blind"])),
+                                    _total("Blind", record_line([p for p in plays if p.get("kind") == "blind"])))
+                        if t) or "No graded plays"
+    pages = [plays[i:i + RECAP_ROWS] for i in range(0, len(plays), RECAP_ROWS)] or [[]]
+    out = []
+    for i, page in enumerate(pages):
+        img, d = _canvas()
+        kicker = f"TRULINE · RECAP · {_md(slate)}" + (f" · {i + 1}/{len(pages)}" if len(pages) > 1 else "")
+        y = _list_header(d, kicker, "Results", "BET", "RESULT")
+        h = 92
+        fm = font("mono_bold", 34)
+        for p in page:
+            mark, _ = _result_mark(p.get("result"))
+            color = {"win": GREEN, "loss": RED}.get(p.get("result"), DIM)
+            units = p.get("profit_units")
+            parts = [(mark, color, fm)] + ([(f"{units:+.2f}u", color if units else DIM, font("mono", 30))]
+                                           if p.get("result") in ("win", "loss", "push") and units is not None else [])
+            _prop_row(img, d, y, h, p, (faces or {}).get(p.get("player")), logos or {}, sport, parts,
+                      sub_extra="Blind play" if p.get("kind") == "blind" else "Pick")
+            y += h
+        _footer(d, totals, "@trulineapp")
+        out.append(_png(img))
+    return out
+
+
 # ---- receipt ----------------------------------------------------------------------------------
 
 def _stamp(img: Image.Image) -> None:

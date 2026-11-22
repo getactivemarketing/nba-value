@@ -38,6 +38,7 @@ CHEATSHEET_AT = {"nba": (time(11, 0), frozenset(range(7))),
 VALUE_SPORTS = frozenset({"nba"})
 FINAL_WINDOW = timedelta(hours=36)
 RECEIPT_DAYS = 3
+MAX_RECAP_IMAGES = 4
 BLIND_EVERY = timedelta(minutes=5)  # selection rebuilds the board and matchup panels: not every 30 s tick
 BLIND_WINDOW = (time(10, 0), time(22, 0))  # ET: blind plays post from 10:00 up to (not at) 22:00
 BLIND_MIN_GAP = timedelta(minutes=20)      # since the sport's last blind post (posted or dry run)
@@ -500,6 +501,7 @@ class _Pass:
         if sport in VALUE_SPORTS:
             await self.guarded(f"{sport} value", self.value, sport)
         await self.guarded(f"{sport} blind", self.blind, sport, live)
+        await self.guarded(f"{sport} recap", self.recap, sport)
         await self.guarded(f"{sport} final", self.finals, sport)  # off unless "final" is in social_kinds
         await self.guarded(f"{sport} receipt", self.receipts, sport)
 
@@ -638,6 +640,55 @@ class _Pass:
             if self.was_posted(*key):
                 out.append(p)
         return out
+
+    def recap_posted(self, sport: str, day: date, play: dict) -> bool:
+        """True when the post that announced this play went out."""
+        if play["kind"] == "blind":
+            return self.was_posted("blind", f"blind:{sport}:{play['n']}") is not None
+        return self.was_posted("value", f"value:{sport}:{day.isoformat()}:{play['wave']}") is not None
+
+    async def recap(self, sport: str) -> None:
+        """One post per slate (today's, or yesterday's after midnight) once every posted pick and
+        blind play is graded and its game is a verified final, or will never be played (void)."""
+        if not ledger.enabled("recap", sport):
+            return
+        for day in (self.today - timedelta(days=1), self.today):
+            key = f"recap:{sport}:{day.isoformat()}"
+            if self.settled("recap", key):
+                continue
+            plays = [p for p in content.recap_plays(self.conn, sport, day) if self.recap_posted(sport, day, p)]
+            if not plays:
+                continue
+            for p in plays:
+                if safety.is_void_status(p.get("event_status")):
+                    p["result"], p["profit_units"] = "void", None
+            if any(p.get("result") is None for p in plays):
+                continue  # still waiting on a grade
+            checked: dict[str, bool] = {}
+            for p in plays:
+                ev = p.get("event")
+                if p["result"] == "void":
+                    continue
+                if ev is None:
+                    break
+                if ev["event_id"] not in checked:
+                    checked[ev["event_id"]] = safety.final_ok(ev, _second_source(self.conn, sport, ev))
+                if not checked[ev["event_id"]]:
+                    break
+            else:
+                await self.guarded(key, self.recap_one, sport, key, day, plays)
+
+    async def recap_one(self, sport: str, key: str, day: date, plays: list[dict]) -> None:
+        async def build():
+            rows = [dict(p) for p in plays]
+            _assign_teams(self.conn, sport, rows)
+            logos = await self.logos(sport, (r.get("team") for r in rows))
+            pngs = cards.render_recap(sport, day, rows, await self.faces(sport, rows), logos=logos)[:MAX_RECAP_IMAGES]
+            picks = content.record_line([p for p in plays if p["kind"] == "pick"])
+            blind_rec = content.record_line([p for p in plays if p["kind"] == "blind"])
+            return Draft([content.recap_text(sport, day, picks, blind_rec)], [pngs],
+                         {"plays": len(plays), "picks": picks, "blind": blind_rec})
+        await self.publish(sport, "recap", key, build)
 
     async def finals(self, sport: str) -> None:
         if not ledger.enabled("final", sport):

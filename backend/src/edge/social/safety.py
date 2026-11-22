@@ -11,6 +11,13 @@ MIN_BEFORE_TIP = timedelta(minutes=60)
 _BAD_STATUS = ("postponed", "cancelled", "canceled", "suspended")
 
 
+def is_void_status(status: str | None) -> bool:
+    """A game that will not be played (postponed, cancelled, suspended, or dropped from the feed):
+    plays in it are void."""
+    s = str(status or "").lower()
+    return s == "unavailable" or any(w in s for w in _BAD_STATUS)
+
+
 def tip_of(r: dict) -> datetime:
     t = r["commence_time"]
     return datetime.fromisoformat(t) if isinstance(t, str) else t
