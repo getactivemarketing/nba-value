@@ -85,10 +85,7 @@ def test_parlay_result(results, outcome, profit):
     assert nightly.parlay_result(legs) == (outcome, profit)
 
 
-def test_lock_time_is_an_hour_before_the_first_game_of_the_et_day():
-    tips = [datetime(2026, 11, 12, 0, 10, tzinfo=timezone.utc), datetime(2026, 11, 12, 3, 10, tzinfo=timezone.utc)]
-    assert nightly.lock_at(tips) == datetime(2026, 11, 11, 23, 10, tzinfo=timezone.utc)
-    assert nightly.lock_at([]) is None
+def test_slate_date_is_the_et_day():
     assert nightly.slate_date(NOW) == date(2026, 11, 11)
     assert nightly.slate_date(NOW + timedelta(hours=4)) == date(2026, 11, 11)  # 11 pm ET, same slate
 

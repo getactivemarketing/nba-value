@@ -143,10 +143,6 @@ def pick_per_game(rows: list[dict], event_ids: set[str], skip_players: set[str])
     return one_per_game(pool, n=len(event_ids), key=_likely_first)
 
 
-def lock_at(tips: list[datetime]) -> datetime | None:
-    return (min(tips) - LOCK_BEFORE_FIRST_TIP).astimezone(timezone.utc) if tips else None
-
-
 def slate_date(now: datetime) -> date:
     return et_date(now)
 
@@ -156,10 +152,6 @@ def slate_date(now: datetime) -> date:
 def _day_bounds(day: date) -> tuple[datetime, datetime]:
     start = datetime(day.year, day.month, day.day, tzinfo=ET)
     return start.astimezone(timezone.utc), (start + timedelta(days=1)).astimezone(timezone.utc)
-
-
-def _tips(conn, sport: SportConfig, day: date) -> list[datetime]:
-    return [tip for _, tip in todays_games(conn, sport, day)]
 
 
 def todays_games(conn, sport: SportConfig, day: date) -> list[tuple[str, datetime]]:
@@ -274,6 +266,7 @@ def _card(day: date, legs: list[dict]) -> dict:
     top = [l for l in legs if l["kind"] == "top"]
     par = [l for l in legs if l["kind"] == "parlay"]
     card = {"slate_date": day.isoformat(), "locked_at": legs[0]["locked_at"].astimezone(timezone.utc).isoformat(),
+            "legacy": any(l["wave"] is None for l in legs),
             "top": [_leg_out(l) for l in top], "parlay": None}
     if par:
         out = [_leg_out(l) for l in par]
@@ -281,6 +274,13 @@ def _card(day: date, legs: list[dict]) -> dict:
         card["parlay"] = {"book": par[0]["book"], "legs": out, **_parlay_price(out), "result": result,
                           "profit_units": profit}
     return card
+
+
+def _cards(rows: list[dict]) -> list[dict]:
+    by_day: dict[date, list[dict]] = {}
+    for r in rows:
+        by_day.setdefault(r["slate_date"], []).append(r)
+    return [_card(d, legs) for d, legs in by_day.items()]
 
 
 def _record(cards: list[dict]) -> dict:
@@ -295,8 +295,29 @@ def _record(cards: list[dict]) -> dict:
     }
 
 
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).isoformat()
+
+
+def _tonight_waves(conn, sport: SportConfig, today: date, legs: list[dict]) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute("""SELECT wave, first_tip, locked_at FROM edge_nightly_waves
+                       WHERE sport = %s AND slate_date = %s ORDER BY wave""", (sport.slug, today))
+        stored = cur.fetchall()
+    return [{"wave": w, "locks_at": _iso(first_tip - LOCK_BEFORE_FIRST_TIP), "locked_at": _iso(locked_at),
+             "legs": [_leg_out(l) for l in legs if l["kind"] == "top" and l["wave"] == w]}
+            for w, first_tip, locked_at in stored]
+
+
+def _next_lock_at(conn, now: datetime, sport: SportConfig, today: date) -> str | None:
+    locked = locked_event_ids(conn, sport.slug, today)
+    pending = waves([g for g in todays_games(conn, sport, today) if g[0] not in locked])
+    return _iso(pending[0].lock_at) if pending and pending[0].lock_at > now else None
+
+
 def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> dict:
-    """Tonight's card (or when it locks), recent cards, and the running record."""
+    """Tonight's card by wave (and when the next wave locks), recent cards, and two records: the per-game
+    picks and the frozen Top 5 (rows locked before waves existed), each over all time."""
     today = slate_date(now)
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         # A prop's result is the same at every book and price, so any graded logged row will do.
@@ -305,15 +326,23 @@ def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> di
                          SELECT o.result FROM edge_opportunities o
                          WHERE o.event_id = n.event_id AND o.market = n.market AND o.player = n.player
                            AND o.side = n.side AND o.line = n.line AND o.result IS NOT NULL LIMIT 1) res ON true
-                       WHERE n.sport = %s AND n.slate_date > %s
-                       ORDER BY n.slate_date DESC, n.kind, n.rank""", (sport.slug, today - timedelta(days=days)))
+                       WHERE n.sport = %s
+                       ORDER BY n.slate_date DESC, n.kind, n.rank""", (sport.slug,))
         rows = [dict(r) for r in cur.fetchall()]
-    by_day: dict[date, list[dict]] = {}
-    for r in rows:
-        by_day.setdefault(r["slate_date"], []).append(r)
-    cards = [_card(d, legs) for d, legs in by_day.items()]
+    recent = [r for r in rows if r["slate_date"] > today - timedelta(days=days)]
+    cards = _cards(recent)
     tonight = next((c for c in cards if c["slate_date"] == today.isoformat()), None)
-    when = lock_at(_tips(conn, sport, today))
-    return {"slate_date": today.isoformat(), "locks_at": when.isoformat() if when else None,
+    if tonight:
+        tonight["waves"] = _tonight_waves(conn, sport, today, [r for r in recent if r["slate_date"] == today])
+    past = [r for r in rows if r["slate_date"] != today]
+    legacy = [r for r in rows if r["wave"] is None]
+    legacy_record = _record(_cards([r for r in past if r["wave"] is None]))
+    legacy_record["first"] = min((r["slate_date"] for r in legacy), default=None)
+    legacy_record["last"] = max((r["slate_date"] for r in legacy), default=None)
+    for k in ("first", "last"):
+        legacy_record[k] = legacy_record[k].isoformat() if legacy_record[k] else None
+    next_lock = _next_lock_at(conn, now, sport, today)
+    return {"slate_date": today.isoformat(), "next_lock_at": next_lock, "locks_at": next_lock,
             "tonight": tonight, "history": [c for c in cards if c is not tonight],
-            "record": _record([c for c in cards if c is not tonight])}
+            "record": _record(_cards([r for r in past if r["wave"] is not None])),
+            "legacy_record": legacy_record}

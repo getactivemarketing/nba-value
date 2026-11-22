@@ -1588,3 +1588,51 @@ def test_nba_matchup_load_context_returns_ranks_and_usage(conn):
     u = usage_for(1)
     assert u.games == 5 and u.minutes_l5 == 34 and 0 < u.usage_l10 < 100
     assert usage_for(999) is None
+
+
+def _graded_opp(cur, event_id, player, result):
+    cur.execute("""INSERT INTO edge_opportunities (event_id, market, player, side, line, book, price,
+                   first_seen_at, last_seen_at, fair_prob, ev, max_ev, n_books, devig_method, closing_done, result)
+                   VALUES (%s, 'player_points', %s, 'over', 20.5, 'betmgm', 100, %s, %s, 0.55, 0.05, 0.05, 8,
+                           'power', TRUE, %s)""", (event_id, player, TIP0, TIP0, result))
+
+
+def _legacy_leg(cur, day, rank, event_id, player):
+    cur.execute("""INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, locked_at, event_id, matchup,
+                   commence_time, market, market_label, player, side, line, bet, book, price, fair_prob, ev,
+                   n_books) VALUES ('nba', %s, 'top', %s, %s, %s, 'A @ B', %s, 'player_points', 'Points', %s,
+                   'over', 20.5, 'x', 'betmgm', 100, 0.55, 0.05, 8)""", (day, rank, TIP0, event_id, TIP0, player))
+
+
+def test_nightly_api_groups_waves_and_keeps_the_top5_record(conn, monkeypatch):
+    from src.edge import nightly
+    tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=30), "c": TIP0 + timedelta(minutes=110)}
+    _games(conn, tips)
+    _board(monkeypatch, [_row(e, t) for e, t in tips.items()])
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2  # wave 0: a, b
+    with conn.cursor() as cur:
+        _graded_opp(cur, "a", "Pa", "win")   # new picks get results through the join to edge_opportunities
+        _graded_opp(cur, "b", "Pb", "loss")
+        for i, (day, player, res) in enumerate([(date(2026, 11, 5), "L1", "win"), (date(2026, 11, 6), "L2", "loss"),
+                                                (date(2026, 11, 7), "L3", "loss")]):
+            _legacy_leg(cur, day, 0, f"old{i}", player)
+            _graded_opp(cur, f"old{i}", player, res)
+    conn.commit()
+
+    out = nightly.nightly(conn, TIP0 - timedelta(minutes=55))
+    t = out["tonight"]
+    assert [(w["wave"], [l["player"] for l in w["legs"]]) for w in t["waves"]] == [(0, ["Pa", "Pb"])]
+    assert t["waves"][0]["locks_at"] == (TIP0 - timedelta(minutes=60)).isoformat()
+    assert t["waves"][0]["locked_at"] == (TIP0 - timedelta(minutes=60)).isoformat()
+    assert [l["result"] for l in t["top"]] == ["win", "loss"] and t["top"][0]["profit_units"] == 1.0
+    assert t["legacy"] is False
+    assert out["next_lock_at"] == out["locks_at"] == (TIP0 + timedelta(minutes=50)).isoformat()
+    assert nightly.nightly(conn, TIP0 + timedelta(minutes=51))["next_lock_at"] is None  # c's lock has passed
+    # Tonight is left out of the records until the slate is over.
+    later = nightly.nightly(conn, TIP0 + timedelta(days=1))
+    assert later["record"]["top"] == {"n": 2, "wins": 1, "losses": 1, "units": 0.0}
+    assert later["legacy_record"]["top"] == {"n": 3, "wins": 1, "losses": 2, "units": -1.0}
+    assert (later["legacy_record"]["first"], later["legacy_record"]["last"]) == ("2026-11-05", "2026-11-07")
+    legacy_cards = [c for c in later["history"] if c["legacy"]]
+    assert len(legacy_cards) == 3 and len(later["history"]) == 4
+    assert out["record"]["top"]["n"] == 0 and out["legacy_record"]["top"]["n"] == 3
