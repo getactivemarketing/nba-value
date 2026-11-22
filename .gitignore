@@ -79,3 +79,6 @@ celerybeat.pid
 # it had eight entries with the production DB credential inlined (public repo).
 .claude/settings.local.json
 .cron_api_key
+
+# git worktrees for isolated feature work
+.worktrees/
