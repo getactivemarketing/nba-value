@@ -205,6 +205,15 @@ def maybe_lock(conn, now: datetime, sport: SportConfig = NBA) -> int:
     locked even with no picks, so its games are never retried. Today's blind-play players and players
     already picked tonight are left out. Returns legs written."""
     day = slate_date(now)
+    with conn.cursor() as cur:  # part of the day already locked as the old Top 5: per-game picks start tomorrow
+        cur.execute("""SELECT EXISTS (SELECT 1 FROM edge_nightly_legs WHERE sport = %s AND slate_date = %s
+                                      AND wave IS NULL)
+                           AND NOT EXISTS (SELECT 1 FROM edge_nightly_waves WHERE sport = %s AND slate_date = %s)""",
+                    (sport.slug, day, sport.slug, day))
+        legacy = cur.fetchone()[0]
+    conn.rollback()
+    if legacy:
+        return 0
     locked = locked_event_ids(conn, sport.slug, day)
     games = [g for g in todays_games(conn, sport, day) if g[0] not in locked]
     due = [w for w in waves(games) if w.lock_at <= now]

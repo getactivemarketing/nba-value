@@ -1658,10 +1658,39 @@ def test_nightly_mixed_slate_groups_wave_rows_and_keeps_legacy_only_in_top(conn,
     with conn.cursor() as cur:
         _legacy_leg(cur, date(2026, 11, 11), 0, "old0", "L1")
         _legacy_leg(cur, date(2026, 11, 11), 1, "old1", "L2")
+        # a wave row already exists for the slate (the day is per-game picks, not a pure legacy Top 5)
+        cur.execute("""INSERT INTO edge_nightly_waves (sport, slate_date, wave, first_tip, locked_at, event_ids, picks)
+                       VALUES ('nba', %s, 0, %s, %s, '["z"]', 0)""", (date(2026, 11, 11), TIP0, TIP0))
     conn.commit()
     assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2
     t = nightly.nightly(conn, TIP0 - timedelta(minutes=55))["tonight"]
     assert t["legacy"] is True
     assert [l["player"] for l in t["top"]] == ["L1", "L2", "Pa", "Pb"]
-    assert len(t["waves"]) == 1
-    assert [l["player"] for l in t["waves"][0]["legs"]] == ["Pa", "Pb"]
+    assert [w["wave"] for w in t["waves"]] == [0, 1]
+    assert t["waves"][0]["legs"] == []
+    assert [l["player"] for l in t["waves"][1]["legs"]] == ["Pa", "Pb"]
+
+
+def test_a_slate_already_locked_as_a_legacy_top_5_starts_per_game_picks_the_next_day(conn, monkeypatch):
+    from src.edge import nightly
+    tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=30)}
+    _games(conn, tips)
+    _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
+    with conn.cursor() as cur:  # tonight's old Top 5: legs with no wave, no wave rows
+        cur.execute("""INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, wave, locked_at, event_id, matchup,
+                       commence_time, market, market_label, player, side, line, bet, book, price, fair_prob, ev, n_books)
+                       VALUES ('nba', %s, 'top', 0, NULL, %s, 'a', 'x', %s, 'player_points', 'Points', 'Old', 'over',
+                       20.5, 'Old Over 20.5 Points', 'fanduel', 100, 0.55, 0.08, 8)""",
+                    (date(2026, 11, 11), TIP0 - timedelta(hours=3), TIP0))
+    conn.commit()
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM edge_nightly_waves")
+        assert cur.fetchone()[0] == 0
+    day2 = timedelta(days=1)  # no legacy legs tomorrow: locks normally
+    _games(conn, {"c": TIP0 + day2})
+    _board(monkeypatch, [_row("c", TIP0 + day2)])
+    assert nightly.maybe_lock(conn, TIP0 + day2 - timedelta(minutes=60)) == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT slate_date, wave FROM edge_nightly_waves")
+        assert cur.fetchall() == [(date(2026, 11, 12), 0)]

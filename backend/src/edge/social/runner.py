@@ -33,6 +33,8 @@ from src.utils.redact import redact
 
 log = logging.getLogger(__name__)
 
+VOID_AFTER = timedelta(hours=6)  # a not-completed game with a void status is settled this long past its tip
+
 CHEATSHEET_AT = {"nba": (time(11, 0), frozenset(range(7))),
                  "nfl": (time(10, 0), frozenset({3, 6, 0}))}  # Thu, Sun, Mon (MNF)
 VALUE_SPORTS = frozenset({"nba"})
@@ -665,6 +667,13 @@ class _Pass:
             return self.was_posted("blind", f"blind:{sport}:{play['n']}") is not None
         return self.was_posted("value", f"value:{sport}:{day.isoformat()}:{play['wave']}") is not None
 
+    def _game_done(self, e: dict) -> bool:
+        """Final, or will never be played. A void status ('unavailable' is set on any 404 and on a
+        game dropping out of the feed) only counts once the tip is VOID_AFTER past."""
+        if e.get("completed"):
+            return True
+        return safety.is_void_status(e.get("status")) and self.now - safety.tip_of(e) >= VOID_AFTER
+
     async def recap(self, sport: str) -> None:
         """One post per slate (today's, or yesterday's after midnight) once every posted pick and
         blind play is graded and its game is a verified final, or will never be played (void)."""
@@ -676,16 +685,21 @@ class _Pass:
                 continue
             if not _slate_locked(self.conn, sport, day):
                 continue  # a slate from before per-game picks: nothing new is posted for it
-            if any(not (e.get("completed") or safety.is_void_status(e.get("status")))
-                   for e in _slate_events(self.conn, sport, day)):
+            pending = [e for e in _slate_events(self.conn, sport, day) if not self._game_done(e)]
+            if pending:
+                log.info("recap %s %s waits on game %s (%s)", sport, day, pending[0]["event_id"],
+                         pending[0].get("status"))
                 continue  # games still to play (or waves still to lock): the night is not over
             plays = [p for p in content.recap_plays(self.conn, sport, day) if self.recap_posted(sport, day, p)]
             if not plays:
                 continue
-            for p in plays:
-                if safety.is_void_status(p.get("event_status")):
+            for p in plays:  # never override a graded result
+                if p.get("result") is None and safety.is_void_status(p.get("event_status")):
                     p["result"], p["profit_units"] = "void", None
-            if any(p.get("result") is None for p in plays):
+            ungraded = [p for p in plays if p.get("result") is None]
+            if ungraded:
+                log.info("recap %s %s waits on a grade for %s %s", sport, day, ungraded[0]["kind"],
+                         ungraded[0].get("event_id"))
                 continue  # still waiting on a grade
             checked: dict[str, bool] = {}
             for p in plays:

@@ -1034,7 +1034,8 @@ async def test_recap_waits_for_every_game_of_the_slate_across_waves(world):
     world.recap_plays = [_rp(n=1, wave=0), _rp(n=2, wave=1, event_id="e9")]
     await step(LATE, p)
     assert p.calls == []  # wave 1's game still not final
-    world.slate_events = [ev("e1"), ev("e9"), ev("e8", status="postponed", completed=False)]
+    world.slate_events = [ev("e1"), ev("e9"), ev("e8", status="postponed", completed=False,
+                                                    commence_time=LATE - timedelta(hours=7))]
     await step(LATE, p)
     assert len(p.calls) == 1 and "Picks: 2-0 +2.00u" in p.calls[0][0][0]
 
@@ -1046,3 +1047,32 @@ async def test_no_recap_for_a_slate_before_the_switch(world):
     p = FakePoster()
     await step(LATE, p)
     assert p.calls == [] and world.ledger.statuses("recap") == {}
+
+
+async def test_a_graded_win_in_an_unavailable_game_stays_a_win(world, monkeypatch):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    seen = []
+    monkeypatch.setattr(cards, "render_recap", lambda sport, slate, plays, faces, **k: seen.append(plays) or [b"a"])
+    world.recap_plays = [_rp(status="unavailable", completed=True)]  # graded win; the feed lost the game later
+    p = FakePoster()
+    await step(LATE, p)
+    assert [x["result"] for x in seen[0]] == ["win"] and "Picks: 1-0 +1.00u" in p.calls[0][0][0]
+
+
+async def test_an_unavailable_game_blocks_the_recap_until_six_hours_past_its_tip(world, monkeypatch, caplog):
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    seen = []
+    monkeypatch.setattr(cards, "render_recap", lambda sport, slate, plays, faces, **k: seen.append(plays) or [b"a"])
+    world.recap_plays = [_rp(), _rp(n=2, wave=0, result=None, status="unavailable", completed=False, event_id="e2")]
+    ev = lambda tip: [{"event_id": "e1", "status": "final", "completed": True, "commence_time": TIP},
+                      {"event_id": "e2", "status": "unavailable", "completed": False, "commence_time": tip}]
+    world.slate_events = ev(LATE - timedelta(hours=1))  # a 404 on a game that tipped an hour ago
+    p = FakePoster()
+    with caplog.at_level("INFO", logger=runner.log.name):
+        await step(LATE, p)
+    assert p.calls == [] and world.ledger.statuses("recap") == {}
+    waits = [r.getMessage() for r in caplog.records if "recap nba 2026-11-16 waits" in r.getMessage() and "e2" in r.getMessage()]
+    assert len(waits) == 1
+    world.slate_events = ev(LATE - timedelta(hours=7))
+    await step(LATE, p)
+    assert len(p.calls) == 1 and [x["result"] for x in seen[0]] == ["win", "void"]

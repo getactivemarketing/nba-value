@@ -694,7 +694,7 @@ RECAP_ROWS = 10
 
 def _total(label: str, rec: tuple[int, int, int, float]) -> str | None:
     w, l, p, units = rec
-    return f"{label} {w}-{l}" + (f"-{p}" if p else "") + f" {units:+.1f}u" if w + l + p else None
+    return f"{label} {w}-{l}" + (f"-{p}" if p else "") + f" {units:+.2f}u" if w + l + p else None
 
 
 def render_recap(sport: str, slate: date, plays: list[dict], faces, *,

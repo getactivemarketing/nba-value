@@ -13,7 +13,7 @@ from sqlalchemy import create_engine
 from src.database import Base
 import src.models  # noqa: F401
 from src.edge import store
-from src.edge.social import ledger, runner
+from src.edge.social import ledger, runner, safety
 from src.edge.social.poster import DryRunPoster
 
 URL = os.environ.get("EDGE_TEST_DB_URL")
@@ -253,3 +253,14 @@ def test_last_blind_post_counts_posted_and_dry_run_blind_rows_of_the_sport(conn)
                                                              kind, key, status, at, at))
         conn.commit()
     assert runner._last_blind_post(conn, "nba") == NOW - timedelta(minutes=30)
+
+
+def test_slate_events_return_status_completed_and_tip_for_the_gate(conn):
+    with conn.cursor() as cur:
+        cur.execute("UPDATE edge_events SET status = 'unavailable', completed = false WHERE event_id = 'next'")
+    conn.commit()
+    got = {e["event_id"]: e for e in runner._slate_events(conn, "nba", date(2026, 11, 17))}
+    assert set(got) == {"next"}
+    assert got["next"]["status"] == "unavailable" and got["next"]["completed"] is False
+    assert got["next"]["commence_time"] == NEXT_TIP
+    assert safety.is_void_status(got["next"]["status"])
