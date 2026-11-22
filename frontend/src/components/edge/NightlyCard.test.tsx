@@ -15,16 +15,37 @@ const leg = (o: Partial<NightlyLeg>): NightlyLeg => ({
 });
 
 const base: NightlyResponse = {
-  slate_date: '2026-11-11', locks_at: '2026-11-11T23:10:00+00:00', tonight: null, history: [],
+  slate_date: '2026-11-11', locks_at: null, next_lock_at: null, tonight: null, history: [],
   record: { top: { n: 0, wins: 0, losses: 0, units: 0 }, parlay: { n: 0, wins: 0, units: 0 } },
+  legacy_record: { top: { n: 0, wins: 0, losses: 0, units: 0 }, parlay: { n: 0, wins: 0, units: 0 }, first: null, last: null },
 };
 
 const show = (data: NightlyResponse) => render(<MemoryRouter><NightlyCard data={data} /></MemoryRouter>);
 
 describe('NightlyCard', () => {
-  it('says when the picks lock before they are locked', () => {
-    show(base);
-    expect(screen.getByText(/lock an hour before the first game/i)).toBeTruthy();
+  it('says when the next picks lock', () => {
+    show({ ...base, next_lock_at: '2026-11-11T23:10:00+00:00' });
+    expect(screen.getByText("Tonight's Picks")).toBeTruthy();
+    expect(screen.getByText(/Next picks lock at/)).toBeTruthy();
+  });
+
+  it('groups tonight by wave', () => {
+    const w = (n: number, bet: string) => ({ wave: n, locks_at: '2026-11-11T23:10:00+00:00',
+      locked_at: '2026-11-11T23:11:00+00:00', legs: [leg({ event_id: `g${n}`, bet })] });
+    show({ ...base, tonight: { slate_date: '2026-11-11', locked_at: '2026-11-11T23:11:00+00:00', top: [], parlay: null,
+      waves: [w(1, 'Pick One'), w(2, 'Pick Two')] } });
+    expect(screen.getAllByText(/^Locked /).length).toBe(2);
+    expect(screen.getByText('Pick One')).toBeTruthy();
+    expect(screen.getByText('Pick Two')).toBeTruthy();
+  });
+
+  it('labels a legacy-only slate Top 5 and shows the retired record only when graded', () => {
+    const legacy = { n: 10, wins: 6, losses: 4, units: 1.2 };
+    show({ ...base, tonight: { slate_date: '2026-11-11', locked_at: '2026-11-11T23:10:00+00:00', top: [leg({})],
+      parlay: null, legacy: true, waves: [] },
+      legacy_record: { top: legacy, parlay: { n: 2, wins: 1, units: 3 }, first: '2026-10-01', last: '2026-11-20' } });
+    expect(screen.getByText(/Top 5 · 2026-11-11/)).toBeTruthy();
+    expect(screen.getByText(/Top 5 \(retired, 2026-10-01–2026-11-20\): 6-4/)).toBeTruthy();
   });
 
   it('lists the top picks with their L10 and the parlay with its hit chance', () => {

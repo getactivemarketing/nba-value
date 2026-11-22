@@ -60,11 +60,19 @@ export interface NightlyParlay {
   book: string; legs: NightlyLeg[]; decimal: number; american: number; hit_prob: number; ev: number;
   result: 'win' | 'loss' | 'push' | null; profit_units: number | null;
 }
-export interface NightlyCard { slate_date: string; locked_at: string; top: NightlyLeg[]; parlay: NightlyParlay | null }
+export interface NightlyWave { wave: number; locks_at: string; locked_at: string | null; legs: NightlyLeg[] }
+export interface NightlyCard {
+  slate_date: string; locked_at: string; top: NightlyLeg[]; parlay: NightlyParlay | null;
+  legacy?: boolean; waves?: NightlyWave[];
+}
+export interface NightlyRecord {
+  top: { n: number; wins: number; losses: number; units: number };
+  parlay: { n: number; wins: number; units: number };
+}
 export interface NightlyResponse {
-  slate_date: string; locks_at: string | null; tonight: NightlyCard | null; history: NightlyCard[];
-  record: { top: { n: number; wins: number; losses: number; units: number };
-            parlay: { n: number; wins: number; units: number } };
+  slate_date: string; next_lock_at: string | null; locks_at: string | null;
+  tonight: NightlyCard | null; history: NightlyCard[];
+  record: NightlyRecord; legacy_record: NightlyRecord & { first: string | null; last: string | null };
 }
 
 export interface BlindPanel {

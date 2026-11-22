@@ -1,6 +1,6 @@
 // frontend/src/components/edge/NightlyCard.tsx
 import { Link } from 'react-router-dom';
-import type { NightlyCard as Card, NightlyLeg, NightlyResponse } from '@/types/edge';
+import type { NightlyCard as Card, NightlyLeg, NightlyParlay, NightlyRecord, NightlyResponse } from '@/types/edge';
 import { bookLabel, fmtAmerican, fmtEv } from '@/lib/edgeFormat';
 import { FormCell } from './FormCell';
 
@@ -43,63 +43,94 @@ const Head = ({ rank }: { rank?: boolean }) => (
   </thead>
 );
 
-function CardBody({ card }: { card: Card }) {
-  const p = card.parlay;
+function LegTable({ legs, rank }: { legs: NightlyLeg[]; rank?: boolean }) {
   return (
-    <>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <Head rank />
-          <tbody>{card.top.map((l, i) => <LegRow key={`${l.event_id}-${l.bet}`} l={l} rank={i + 1} />)}</tbody>
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <Head rank={rank} />
+        <tbody>{legs.map((l, i) => <LegRow key={`${l.event_id}-${l.bet}`} l={l} rank={rank ? i + 1 : undefined} />)}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function ParlayBox({ p }: { p: NightlyParlay }) {
+  return (
+    <div className="mt-4 rounded-lg border border-[#a4e6ff]/30 bg-[#a4e6ff]/5 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-sm font-bold text-[#f1f5f9]">{p.legs.length}-leg parlay at {bookLabel(p.book)}</div>
+        <div className="font-mono">
+          <span className="text-lg font-bold text-[#a4e6ff]">{fmtAmerican(p.american)}</span>
+          {p.result && <span className="ml-2"><ResultBadge result={p.result} /></span>}
+        </div>
+      </div>
+      <div className="mt-1 text-xs text-[#94a3b8]">
+        The market gives it a {Math.round(p.hit_prob * 100)}% chance it hits. Most nights it loses, so bet small.
+      </div>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full text-sm"><Head />
+          <tbody>{p.legs.map((l) => <LegRow key={`p-${l.event_id}-${l.bet}`} l={l} />)}</tbody>
         </table>
       </div>
-      {p && (
-        <div className="mt-4 rounded-lg border border-[#a4e6ff]/30 bg-[#a4e6ff]/5 p-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div className="text-sm font-bold text-[#f1f5f9]">{p.legs.length}-leg parlay at {bookLabel(p.book)}</div>
-            <div className="font-mono">
-              <span className="text-lg font-bold text-[#a4e6ff]">{fmtAmerican(p.american)}</span>
-              {p.result && <span className="ml-2"><ResultBadge result={p.result} /></span>}
-            </div>
-          </div>
-          <div className="mt-1 text-xs text-[#94a3b8]">
-            The market gives it a {Math.round(p.hit_prob * 100)}% chance it hits. Most nights it loses, so bet small.
-          </div>
-          <div className="mt-2 overflow-x-auto">
-            <table className="w-full text-sm"><Head />
-              <tbody>{p.legs.map((l) => <LegRow key={`p-${l.event_id}-${l.bet}`} l={l} />)}</tbody>
-            </table>
-          </div>
+    </div>
+  );
+}
+
+const SubLabel = ({ children }: { children: React.ReactNode }) => (
+  <div className="text-[10px] uppercase font-bold tracking-widest text-[#64748b] mb-1">{children}</div>
+);
+
+/** A card by wave when it has any; otherwise the old single Top 5 table. */
+function CardBody({ card }: { card: Card }) {
+  const waves = (card.waves ?? []).filter((w) => w.legs.length > 0);
+  return (
+    <>
+      {waves.length > 0 ? waves.map((w) => (
+        <div key={w.wave} className="mt-3 first:mt-0">
+          <SubLabel>{w.locked_at ? `Locked ${fmtTime(w.locked_at)}` : `Locks ${fmtTime(w.locks_at)}`}</SubLabel>
+          <LegTable legs={w.legs} />
         </div>
+      )) : (
+        <>
+          {card.legacy && <SubLabel>Top 5 · {card.slate_date}</SubLabel>}
+          <LegTable legs={card.top} rank />
+        </>
       )}
+      {card.parlay && <ParlayBox p={card.parlay} />}
     </>
   );
 }
 
+const fmtRecord = (r: NightlyRecord) =>
+  `${r.top.wins}-${r.top.losses} (${fmtUnits(r.top.units)}) · parlays ${r.parlay.wins} of ${r.parlay.n} hit (${fmtUnits(r.parlay.units)})`;
+
 export function NightlyCard({ data }: { data: NightlyResponse }) {
-  const { tonight, history, record, locks_at } = data;
+  const { tonight, history, record, legacy_record, next_lock_at } = data;
   const last = history[0];
+  const hasTonight = !!tonight && (tonight.top.length > 0 || (tonight.waves ?? []).some((w) => w.legs.length > 0));
+  const showLegacy = legacy_record && legacy_record.top.n > 0 && legacy_record.first && legacy_record.last;
   return (
     <section className="mt-8 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-base font-black font-mono text-[#f1f5f9]">Tonight's Top 5</h2>
-        {tonight && <span className="text-[10px] font-mono text-[#64748b]">Locked {fmtTime(tonight.locked_at)}</span>}
-      </div>
+      <h2 className="text-base font-black font-mono text-[#f1f5f9]">Tonight's Picks</h2>
       <p className="mt-1 text-xs text-[#94a3b8]">
-        The night's best likely winners: props the market gives 55%+ to hit come first, then the best coin flips, 5+ books behind the price, one per game, no cold picks.
-        {!tonight && <> Tonight's picks lock an hour before the first game{locks_at ? ` (${fmtTime(locks_at)})` : ''}.</>}
+        One pick per game, locked an hour before tip. Likely winners (55%+) first, 5+ books behind the price, no cold picks.
       </p>
-      {tonight && <div className="mt-3"><CardBody card={tonight} /></div>}
-      {!tonight && last && (
+      {hasTonight && tonight && <div className="mt-3"><CardBody card={tonight} /></div>}
+      {next_lock_at && (
+        <div className="mt-3 text-xs font-mono text-[#94a3b8]">Next picks lock at {fmtTime(next_lock_at)}</div>
+      )}
+      {!hasTonight && last && (
         <div className="mt-3">
-          <div className="text-[10px] uppercase font-bold tracking-widest text-[#64748b] mb-1">Last slate · {last.slate_date}</div>
+          <SubLabel>Last slate · {last.slate_date}</SubLabel>
           <CardBody card={last} />
         </div>
       )}
       {(record.top.n > 0 || record.parlay.n > 0) && (
-        <div className="mt-3 text-xs font-mono text-[#94a3b8]">
-          Record: top picks {record.top.wins}-{record.top.losses} ({fmtUnits(record.top.units)})
-          {' · '}parlays {record.parlay.wins} of {record.parlay.n} hit ({fmtUnits(record.parlay.units)})
+        <div className="mt-3 text-xs font-mono text-[#94a3b8]">Record: picks {fmtRecord(record)}</div>
+      )}
+      {showLegacy && (
+        <div className="mt-1 text-xs font-mono text-[#64748b]">
+          Top 5 (retired, {legacy_record.first}–{legacy_record.last}): {fmtRecord(legacy_record)}
         </div>
       )}
     </section>
