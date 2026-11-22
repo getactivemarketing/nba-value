@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from src.config import settings
+from src.edge import nightly
 from src.edge.social import blind, cards, content, headshots, ledger, poster as poster_mod, runner
 from src.edge.social.poster import PostResult, UrlLookup
 
@@ -67,6 +68,7 @@ class World:
 
     def __init__(self):
         self.live_rows, self.gate, self.legs, self.blind_plays = [], "pass", [], []
+        self.wave_legs, self.unlocked = {}, set()
         self.final_events, self.receipts, self.cheatsheet = [], [], []
         self.recorded = []
         self.second = None  # None: the second source agrees with the event's score
@@ -95,7 +97,7 @@ def _live(**kw):
 def world(monkeypatch):
     w, led = World(), FakeLedger()
     monkeypatch.setattr(settings, "social_sports", "nba")
-    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,final,receipt")
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,recap,receipt")
     for name in ("claim", "finish", "find"):
         monkeypatch.setattr(ledger, name, getattr(led, name))
     monkeypatch.setattr(ledger, "brake_tripped", lambda conn, sport, now: led.brake)
@@ -105,6 +107,8 @@ def world(monkeypatch):
     monkeypatch.setattr(runner, "_live_rows", lambda conn, sport, now: w.live_rows)
     monkeypatch.setattr(runner, "_gate", lambda conn, sport: w.gate)
     monkeypatch.setattr(runner, "_top_legs", lambda conn, sport, day: w.legs)
+    monkeypatch.setattr(runner, "_wave_legs", lambda conn, sport, day: w.wave_legs)
+    monkeypatch.setattr(runner, "_unlocked_event_ids", lambda conn, sport, day: set(w.unlocked))
     monkeypatch.setattr(runner, "_blind_to_post", lambda conn, sport, now: w.blind_plays)
     monkeypatch.setattr(runner, "_slate_tips", lambda conn, sport, day: {"e1": TIP})
     monkeypatch.setattr(runner, "_today_teams", lambda conn, sport, day: set())
@@ -136,8 +140,9 @@ def world(monkeypatch):
         w.blind_plays.extend(_play(n, player=p["player"], event_id=p["event_id"]) for n, p in zip(ns, ok))
         return ns
     monkeypatch.setattr(blind, "record", record)
-    for name in ("render_blind", "render_cheatsheet", "render_value", "render_final", "render_receipt"):
+    for name in ("render_blind", "render_cheatsheet", "render_final", "render_receipt"):
         monkeypatch.setattr(cards, name, lambda *a, _n=name, **k: f"png:{_n}".encode())
+    monkeypatch.setattr(cards, "render_value", lambda *a, **k: [b"png:render_value"])
 
     async def no_png(*a, **k):
         return None
@@ -288,16 +293,83 @@ def _leg(rank, tip=TIP):
 
 
 async def test_value_posts_locked_legs_once_and_skips_if_a_game_started(world):
-    world.legs = [_leg(0), _leg(1)]
+    world.wave_legs = {0: [_leg(0), _leg(1)]}
     p = FakePoster()
     await step(TIP - timedelta(minutes=30), p)  # inside 60 min is fine for value plays
-    assert world.ledger.statuses("value") == {"value:nba:2026-11-16": "posted"}
-    assert "Top 5" in p.calls[0][0][0]
+    assert world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "posted"}
+    assert "Tonight's picks" in p.calls[0][0][0]
     world.ledger.rows.clear()
-    world.legs = [_leg(0), _leg(1, tip=TIP - timedelta(hours=1))]
+    world.wave_legs = {0: [_leg(0), _leg(1, tip=TIP - timedelta(hours=1))]}
     p = FakePoster()
     await step(TIP - timedelta(minutes=30), p)
-    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16": "skipped"}
+    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "skipped"}
+
+
+async def test_each_wave_posts_once_with_its_own_key(world):
+    late = TIP + timedelta(hours=3)
+    world.wave_legs = {0: [_leg(0)], 1: [_leg(1, tip=late)]}
+    p = FakePoster()
+    await step(TIP - timedelta(hours=2), p)
+    assert world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "posted",
+                                              "value:nba:2026-11-16:1": "posted"}
+    assert len(p.calls) == 2
+    await step(TIP - timedelta(hours=2), p)  # a second pass posts nothing new
+    assert len(p.calls) == 2
+
+
+async def test_empty_wave_posts_nothing(world):
+    world.wave_legs = {}
+    p = FakePoster()
+    await step(TIP - timedelta(hours=2), p)
+    assert p.calls == [] and world.ledger.statuses("value") == {}
+
+
+async def test_wave_lead_check_uses_that_waves_own_legs(world):
+    """Wave 0 already started; wave 1 is fine and still posts."""
+    world.wave_legs = {0: [_leg(0, tip=NOV16_11ET + timedelta(minutes=5))],
+                       1: [_leg(1, tip=NOV16_11ET + timedelta(hours=3))]}
+    p = FakePoster()
+    await step(NOV16_11ET, p)
+    assert world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "skipped",
+                                              "value:nba:2026-11-16:1": "posted"}
+    assert len(p.calls) == 1
+
+
+async def test_value_card_gets_the_wave_time_and_per_wave_rank(world, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cards, "render_value", lambda *a, **k: seen.append((a, k)) or [b"p1", b"p2"])
+    world.wave_legs = {1: [_leg(4), _leg(5)]}
+    p = FakePoster()
+    await step(TIP - timedelta(hours=2), p)
+    (args, kw), = seen
+    assert [l["rank"] for l in args[2]] == [1, 2]
+    assert kw["title_time"] == TIP  # no first_tip on the legs: the earliest leg tip
+    assert p.calls[0][1] == [[b"p1", b"p2"]]
+
+
+async def test_value_card_title_uses_the_waves_first_tip(world, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cards, "render_value", lambda *a, **k: seen.append(k) or [b"p"])
+    first = TIP - timedelta(minutes=40)
+    world.wave_legs = {0: [{**_leg(0), "first_tip": first}]}
+    await step(TIP - timedelta(hours=2), FakePoster())
+    assert seen[0]["title_time"] == first
+
+
+async def test_no_value_receipts_and_no_finals_by_default(world, monkeypatch):
+    assert "final" not in settings.__class__.model_fields["social_kinds"].default.split(",")
+    assert settings.__class__.model_fields["social_kinds"].default == "cheatsheet,value,blind,recap,receipt"
+    world.ledger.rows[("value", "value:nba:2026-11-16:0")] = {"id": 99, "status": "posted", "image": b"v",
+                                                             "post_url": None}
+    world.receipts = [_receipt(kind="value", n=None, rank=0, bet="A One Over 20.5 Points")]
+    world.final_events = [_event()]
+    monkeypatch.setattr(content, "posted_plays", lambda conn, eid: [
+        {"kind": "blind", "sport": "nba", "n": 1, "player": "A", "market": "player_points", "side": "over",
+         "line": 1.5, "price": 100, "result": "win", "profit_units": 1.0}])
+    p = FakePoster()
+    await step(NOV16_11ET + timedelta(days=1), p)
+    assert world.ledger.statuses("receipt") == {} and world.ledger.statuses("final") == {}
+    assert p.calls == []
 
 
 def _event(**kw):
@@ -306,6 +378,7 @@ def _event(**kw):
 
 
 async def test_final_waits_for_second_source_and_grading(world, monkeypatch):
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,final,receipt")  # finals are opt-in now
     world.ledger.rows[("blind", "blind:nba:1")] = {"id": 99, "status": "posted", "image": None, "post_url": None}
     world.final_events = [_event()]
     plays = [{"kind": "blind", "sport": "nba", "n": 1, "player": "A One", "market": "player_points",
@@ -327,6 +400,7 @@ async def test_final_waits_for_second_source_and_grading(world, monkeypatch):
 
 
 async def test_final_ignores_plays_that_were_never_posted(world, monkeypatch):
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,final,receipt")  # finals are opt-in now
     world.final_events = [_event()]
     monkeypatch.setattr(content, "posted_plays", lambda conn, eid: [
         {"kind": "blind", "sport": "nba", "n": 7, "player": "A", "market": "player_points", "side": "over",
@@ -513,18 +587,18 @@ async def test_blind_late_at_post_time_is_skipped_and_never_posted(world, monkey
 
 
 async def test_value_leg_nine_minutes_from_tip_is_skipped(world):
-    world.legs = [_leg(0), _leg(1, tip=NOV16_11ET + timedelta(minutes=9))]
+    world.wave_legs = {0: [_leg(0), _leg(1, tip=NOV16_11ET + timedelta(minutes=9))]}
     p = FakePoster()
     await step(NOV16_11ET, p)
-    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16": "skipped"}
+    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "skipped"}
 
 
 async def test_value_late_at_post_time_is_skipped(world, monkeypatch):
-    world.legs = [_leg(0), _leg(1, tip=NOV16_11ET + timedelta(minutes=30))]
+    world.wave_legs = {0: [_leg(0), _leg(1, tip=NOV16_11ET + timedelta(minutes=30))]}
     _advance_clock_on_render(world, monkeypatch, "render_value", by=timedelta(minutes=21))
     p = FakePoster()
     await step(NOV16_11ET, p)
-    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16": "skipped"}
+    assert p.calls == [] and world.ledger.statuses("value") == {"value:nba:2026-11-16:0": "skipped"}
 
 
 async def test_cheatsheet_counts_only_props_tipping_ten_minutes_out(world, monkeypatch):
@@ -591,16 +665,15 @@ async def test_url_lookups_respect_the_budget(world, monkeypatch):
     assert asked == ["a"]
 
 
-async def test_skipped_blind_play_does_not_suppress_the_value_receipt(world):
+async def test_receipts_cover_blind_wins_only(world):
     world.ledger.rows[("blind", "blind:nba:1")] = {"id": 98, "status": "skipped", "image": None, "post_url": None}
-    world.ledger.rows[("value", "value:nba:2026-11-16")] = {"id": 99, "status": "posted", "image": b"v",
-                                                           "post_url": None}
+    world.ledger.rows[("value", "value:nba:2026-11-16:0")] = {"id": 99, "status": "posted", "image": b"v",
+                                                             "post_url": None}
     same_bet = dict(event_id="e1", player="A One", market="player_points", side="over", line=20.5)
-    world.receipts = [_receipt(**same_bet),
-                      _receipt(kind="value", n=None, rank=0, bet="A One Over 20.5 Points", **same_bet)]
+    world.receipts = [_receipt(**same_bet)]
     p = FakePoster()
     await step(NOV16_11ET + timedelta(days=1), p)
-    assert world.ledger.statuses("receipt") == {"receipt:value:nba:2026-11-16:0": "posted"}
+    assert world.ledger.statuses("receipt") == {}
 
 
 async def test_unknown_count_is_noted_every_pass(world):
@@ -619,14 +692,29 @@ async def test_cheatsheet_leaves_out_todays_blind_play_players(world):
 
 
 @pytest.mark.parametrize("sport, excluded", [("nba", {"A One"}), ("nfl", set())])
-async def test_blind_skips_the_top5_guess_only_where_a_value_post_exists(world, monkeypatch, sport, excluded):
-    """NBA: the likely Top 5 is kept off blind plays. NFL has no value post: nothing to keep off."""
+async def test_blind_skips_likely_picks_of_unlocked_games(world, monkeypatch, sport, excluded):
+    """NBA: the likely pick of each still-unlocked game is kept off blind plays. NFL has no value post."""
     monkeypatch.setattr(settings, "social_sports", sport)
-    seen = []
+    seen, asked = [], []
     monkeypatch.setattr(blind, "select", lambda rows, top5, panels, now: seen.append(set(top5)) or [])
-    world.live_rows = [_live(fair_prob=0.6)]  # a likely winner: Top 5 material
+    real = nightly.pick_per_game
+    monkeypatch.setattr(nightly, "pick_per_game",
+                        lambda rows, ids, skip: asked.append((set(ids), set(skip))) or real(rows, ids, skip))
+    world.unlocked = {"e1"}
+    world.live_rows = [_live(fair_prob=0.6)]  # a likely winner: material for e1's pick
     await step(NOV16_11ET, FakePoster())
     assert seen == [excluded]
+    if sport == "nba":
+        assert asked == [({"e1"}, set())]
+
+
+async def test_blind_ignores_likely_picks_of_locked_games(world, monkeypatch):
+    seen = []
+    monkeypatch.setattr(blind, "select", lambda rows, top5, panels, now: seen.append(set(top5)) or [])
+    world.unlocked = {"e2"}  # e1 is locked: its pick is already in _top_legs, not guessed
+    world.live_rows = [_live(fair_prob=0.6)]
+    await step(NOV16_11ET, FakePoster())
+    assert seen == [set()]
 
 
 # 10:00 ET is 14:00 UTC under EDT (Oct 21) and 15:00 UTC under EST (Nov 16); 22:00 ET is 02:00 / 03:00 UTC.
@@ -685,6 +773,7 @@ async def test_a_skipped_blind_play_does_not_use_up_the_pass(world):
 async def test_final_card_records_follow_the_setting(world, monkeypatch, show):
     """Ruling 30: SOCIAL_SHOW_RECORDS off draws no W-L records (they may not match real standings)."""
     monkeypatch.setattr(settings, "social_show_records", show)
+    monkeypatch.setattr(settings, "social_kinds", "cheatsheet,value,blind,final,receipt")  # finals are opt-in now
     world.ledger.rows[("blind", "blind:nba:1")] = {"id": 99, "status": "posted", "image": None, "post_url": None}
     world.final_events = [_event()]
     monkeypatch.setattr(content, "posted_plays", lambda conn, eid: [

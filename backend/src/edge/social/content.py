@@ -48,9 +48,9 @@ def cheatsheet_text(sport: str, day: date) -> str:
             f"{link('/', 'cheatsheet')}")
 
 
-def value_text(sport: str, locked_at: datetime) -> str:
-    t = locked_at.astimezone(ET)
-    return (f"💰 Tonight's Top 5 value plays ({sport.upper()})\n\n"
+def value_text(sport: str, locked_at: datetime, first_tip: datetime) -> str:
+    t, tip = locked_at.astimezone(ET), first_tip.astimezone(ET)
+    return (f"💰 Tonight's picks: {tip.strftime('%I:%M %p').lstrip('0')} ET games ({sport.upper()})\n\n"
             "Books paying more than the market says these are worth. "
             f"Locked {t.strftime('%I:%M %p').lstrip('0')} ET.\n\n"
             f"All plays + odds → {link('/', 'value')}")

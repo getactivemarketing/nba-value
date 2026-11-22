@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 import pytest
 from PIL import Image
 
+from src.edge.players import ET
 from src.edge.social import cards
 from src.edge.social.blind import BlindCard
 from src.edge.social.nba_matchup import Panel
@@ -29,6 +30,12 @@ def check(data: bytes) -> None:
     assert img.format == "PNG"
     assert img.size == (1080, 1350)
     img.load()
+
+
+def check_all(pages) -> None:
+    assert isinstance(pages, list) and pages
+    for page in pages:
+        check(page)
 
 
 def nba_card(panel=None) -> BlindCard:
@@ -101,7 +108,18 @@ def test_cheatsheet_no_faces():
 
 def test_value_no_faces():
     legs = [prop(i, player=f"Player Number {i}") for i in range(5)]
-    check(timed(cards.render_value, "nba", SLATE, legs, {}, LOCKED))
+    check_all(timed(cards.render_value, "nba", SLATE, legs, {}, LOCKED))
+
+
+def test_value_card_splits_over_five_legs():
+    legs = [prop(i) for i in range(7)]
+    tip = datetime(2026, 11, 16, 19, 10, tzinfo=ET)
+    pages = cards.render_value("nba", SLATE, legs, {}, LOCKED, title_time=tip)
+    assert len(pages) == 2
+    for page in pages:
+        check(page)
+    assert len(cards.render_value("nba", SLATE, legs[:5], {}, LOCKED)) == 1
+    assert len(cards.render_value("nba", SLATE, legs[:1], {}, LOCKED)) == 1
 
 
 def test_final_no_logos_no_faces():
@@ -121,7 +139,7 @@ def test_renderers_with_faces_logos_and_original():
     faces = {"Jalen Brunson": face, "Pascal Siakam": face}
     logos = {"IND": logo, "PHI": logo, "NYK": logo}
     check(cards.render_cheatsheet("nba", SLATE, [prop(i) for i in range(6)], faces, logos=logos))
-    check(cards.render_value("nba", SLATE, [prop(i) for i in range(5)], faces, LOCKED, logos=logos))
+    check_all(cards.render_value("nba", SLATE, [prop(i) for i in range(5)], faces, LOCKED, logos=logos))
     check(cards.render_final(EVENT, RECORDS, logos, [PLAY], faces))
     original = cards.render_blind(nba_card(NBA_PANEL))
     check(cards.render_receipt(PLAY, face, logo, original))
@@ -136,7 +154,7 @@ def test_corrupt_image_bytes_fall_back():
 def test_long_names_and_many_plays_render():
     rows = [prop(i, player=LONG, matchup="Golden State Warriors @ Portland Trail Blazers") for i in range(10)]
     check(cards.render_cheatsheet("nba", SLATE, rows, {}))
-    check(cards.render_value("nba", SLATE, rows[:5], {}, LOCKED))
+    check_all(cards.render_value("nba", SLATE, rows[:5], {}, LOCKED))
     plays = [{**PLAY, "player": LONG, "result": r, "profit_units": u}
              for r, u in [("win", 1.0), ("loss", -1.0), ("push", 0.0), ("void", None), (None, None)] * 2]
     check(cards.render_final(EVENT, {}, {}, plays, {}))
@@ -277,11 +295,11 @@ def test_cheatsheet_none_fields(row):
 
 @pytest.mark.parametrize("row", list(_variants(prop(), NULLABLE_PROP)))
 def test_value_none_fields(row):
-    check(cards.render_value("nba", SLATE, [row] * 5, None, LOCKED))
+    check_all(cards.render_value("nba", SLATE, [row] * 5, None, LOCKED))
 
 
 def test_value_without_lock_time():
-    check(cards.render_value("nba", SLATE, [prop()] * 5, None, None))
+    check_all(cards.render_value("nba", SLATE, [prop()] * 5, None, None))
 
 
 @pytest.mark.parametrize("play", list(_variants(PLAY, NULLABLE_PLAY)) + [{**PLAY, "actual": "n/a"},

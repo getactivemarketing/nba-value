@@ -571,12 +571,21 @@ def render_cheatsheet(sport: str, slate: date, rows: list[dict], faces: dict[str
 
 
 def render_value(sport: str, slate: date, legs: list[dict], faces, locked_at: datetime,
-                 *, logos: dict[str, bytes | None] | None = None) -> bytes:
-    """Tonight's Top 5 at their locked prices: face, bet, best book, price, edge."""
+                 *, logos: dict[str, bytes | None] | None = None,
+                 title_time: datetime | None = None) -> list[bytes]:
+    """One wave's picks at their locked prices (face, bet, best book, price, edge), 5 rows per image."""
+    legs = list(legs or [])
+    kicker = f"TRULINE · TONIGHT'S PICKS · {_md(slate)}"
+    if title_time is not None:
+        kicker = f"TRULINE · TONIGHT'S PICKS · {title_time.astimezone(ET).strftime('%I:%M %p').lstrip('0')} GAMES"
+    pages = [legs[i:i + 5] for i in range(0, len(legs), 5)] or [[]]
+    return [_value_page(sport, kicker, page, faces, locked_at, logos or {}) for page in pages]
+
+
+def _value_page(sport: str, kicker: str, legs: list[dict], faces, locked_at: datetime | None,
+                logos: dict[str, bytes | None]) -> bytes:
     img, d = _canvas()
-    logos = logos or {}
-    y = _list_header(d, f"TRULINE · TONIGHT'S TOP 5 · {_md(slate)}", "Value plays", "BET", "PRICE · EDGE")
-    legs = (legs or [])[:5]
+    y = _list_header(d, kicker, "Value plays", "BET", "PRICE · EDGE")
     h = 160
     fp, fe = font("mono_bold", 36), font("mono_bold", 36)
     for i, r in enumerate(legs):
@@ -855,7 +864,7 @@ def _samples(assets: Path | None) -> dict[str, bytes]:
         "blind_nba.png": blind_png,
         "blind_nfl.png": render_blind(nfl),
         "cheatsheet.png": render_cheatsheet("nba", slate, rows, faces, logos=logos),
-        "value.png": render_value("nba", slate, rows[:5], faces, locked, logos=logos),
+        "value.png": render_value("nba", slate, rows[:5], faces, locked, logos=logos)[0],
         "final.png": render_final(event, records, logos, [siakam, maxey], faces),
         "receipt.png": render_receipt(siakam, face("Pascal Siakam"), logos.get("IND"), blind_png),
         "receipt_no_original.png": render_receipt(siakam, None, None),

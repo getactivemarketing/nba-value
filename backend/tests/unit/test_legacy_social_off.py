@@ -24,5 +24,5 @@ def test_social_defaults():
     assert s.social_show_records is True
     assert s.legacy_social_enabled is False
     assert s.social_sports == "nba"
-    assert s.social_kinds == "cheatsheet,value,blind,final,receipt"
+    assert s.social_kinds == "cheatsheet,value,blind,recap,receipt"
     assert s.site_url == "https://www.truline.app"

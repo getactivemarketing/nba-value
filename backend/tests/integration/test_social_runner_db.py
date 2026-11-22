@@ -83,9 +83,12 @@ def conn():
                        updated_at) VALUES ('nba','blind','blind:nba:1','dry_run',1,'old',%s,%s,%s)""",
                     (psycopg2.Binary(b"original-card"), DONE_TIP - timedelta(hours=5), DONE_TIP - timedelta(hours=5)))
         # tonight's Top 5, locked
-        cur.execute("""INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, locked_at, event_id, matchup,
+        cur.execute("""INSERT INTO edge_nightly_waves (sport, slate_date, wave, first_tip, locked_at, event_ids,
+                       picks) VALUES ('nba',%s,0,%s,%s,'["next"]',1)""",
+                    (date(2026, 11, 17), NEXT_TIP, NOW - timedelta(minutes=10)))
+        cur.execute("""INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, wave, locked_at, event_id, matchup,
                        commence_time, market, market_label, player, side, line, bet, book, price, fair_prob, ev,
-                       n_books) VALUES ('nba',%s,'top',0,%s,'next','Atlanta Hawks @ Miami Heat',%s,'player_points',
+                       n_books) VALUES ('nba',%s,'top',0,0,%s,'next','Atlanta Hawks @ Miami Heat',%s,'player_points',
                        'Points','C Three','over',18.5,'C Three Over 18.5 Points','draftkings',105,0.5,0.03,8)""",
                     (date(2026, 11, 17), NOW - timedelta(minutes=10), NEXT_TIP))
     c.commit()
@@ -111,13 +114,12 @@ async def test_social_step_end_to_end_dry_run(conn, monkeypatch):
         "blind:nba:1": "dry_run",                  # seeded
         "blind:nba:2": "dry_run",                  # posted from edge_blind_plays, still +EV, 4 h to tip
         "cheatsheet:nba:2026-11-17": "skipped",    # one +EV prop is too thin for a sheet
-        "final:done": "dry_run",                   # the final with a posted, graded play; scores cross-checked
         "receipt:blind:nba:1": "dry_run",          # the win
-        "value:nba:2026-11-17": "dry_run",         # the locked Top 5, game not started
+        "value:nba:2026-11-17:0": "dry_run",       # wave 0's locked picks, game not started
     }
-    final = ledger.find(conn, "final", "final:done")
-    assert "Detroit Pistons 104, Boston Celtics 110" in final["text"] and "1-0" in final["text"]
-    assert bytes(final["image"]).startswith(b"\x89PNG")
+    value = ledger.find(conn, "value", "value:nba:2026-11-17:0")
+    assert value["text"].startswith("💰 Tonight's picks: 7:00 PM ET games (NBA)")
+    assert bytes(value["image"]).startswith(b"\x89PNG")
     receipt = ledger.find(conn, "receipt", "receipt:blind:nba:1")
     assert "Blind Play #1 was A One" in receipt["text"]
     receipt_call = next(imgs for texts, imgs in p.calls if "CASHED" in texts[0])
@@ -125,11 +127,11 @@ async def test_social_step_end_to_end_dry_run(conn, monkeypatch):
     blind2 = ledger.find(conn, "blind", "blind:nba:2")
     assert "Blind Play #2" in blind2["text"] and "B Two" not in blind2["text"]
     n_calls = len(p.calls)
-    assert n_calls == 4
+    assert n_calls == 3  # blind #2, the value wave, the receipt (finals are off by default)
 
     await run(conn, NOW + timedelta(minutes=1), p)
     assert len(p.calls) == n_calls  # nothing posts twice
-    assert len(_statuses(conn)) == 6
+    assert len(_statuses(conn)) == 5
 
 
 class _LivePoster:

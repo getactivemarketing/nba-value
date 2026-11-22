@@ -77,11 +77,19 @@ def test_links_carry_utm():
     site = settings.site_url.rstrip("/")
     assert content.blind_reply("NBA", 7) == (
         f"Reveal + full breakdown → {site}/blind/nba/7?utm_source=x&utm_medium=social&utm_campaign=blind")
-    v = content.value_text("nba", datetime(2026, 11, 16, 22, 30, tzinfo=timezone.utc))
+    v = content.value_text("nba", datetime(2026, 11, 16, 22, 30, tzinfo=timezone.utc),
+                           datetime(2026, 11, 17, 0, 10, tzinfo=timezone.utc))
+    assert v.startswith("💰 Tonight's picks: 7:10 PM ET games (NBA)\n\n")
     assert "Locked 5:30 PM ET." in v
     assert f"{site}/?utm_source=x&utm_medium=social&utm_campaign=value" in v
     assert "utm_campaign=receipt" in content.blind_receipt_text(7, "A One", 116, "nba")
     assert "https://x.com/t/1" in content.blind_receipt_text(7, "A One", 116, "nba", "https://x.com/t/1")
+
+
+def test_value_text_names_the_wave_time():
+    v = content.value_text("nba", datetime(2026, 11, 16, 23, 0, tzinfo=timezone.utc),
+                           datetime(2026, 11, 17, 3, 0, tzinfo=timezone.utc))  # 10:00 PM ET
+    assert v.startswith("💰 Tonight's picks: 10:00 PM ET games (NBA)\n\n")
 
 
 def test_other_templates():

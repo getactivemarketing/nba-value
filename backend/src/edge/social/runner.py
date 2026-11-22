@@ -123,6 +123,38 @@ def _top_legs(conn, sport: str, day: date) -> list[dict]:
     return rows
 
 
+def _wave_legs(conn, sport: str, day: date) -> dict[int, list[dict]]:
+    """The day's per-game picks by wave (legacy Top 5 rows, wave NULL, are left out). Each leg
+    carries its wave's first tip."""
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT l.*, w.first_tip FROM edge_nightly_legs l
+                       LEFT JOIN edge_nightly_waves w ON w.sport = l.sport AND w.slate_date = l.slate_date
+                                                      AND w.wave = l.wave
+                       WHERE l.sport = %s AND l.slate_date = %s AND l.kind = 'top' AND l.wave IS NOT NULL
+                       ORDER BY l.wave, l.rank""", (sport, day))
+        rows = [dict(r) for r in cur.fetchall()]
+    conn.rollback()
+    out: dict[int, list[dict]] = {}
+    for r in rows:
+        r["line"], r["price"] = float(r["line"]), int(r["price"])
+        r["fair_prob"], r["ev"] = float(r["fair_prob"]), float(r["ev"])
+        out.setdefault(r["wave"], []).append(r)
+    return out
+
+
+def _unlocked_event_ids(conn, sport: str, day: date) -> set[str]:
+    """Today's games that no locked wave covers yet."""
+    games = nightly.todays_games(conn, SPORTS[sport], day)
+    locked = nightly.locked_event_ids(conn, sport, day)
+    conn.rollback()
+    return {e for e, _ in games if e not in locked}
+
+
+def _first_tip(legs: list[dict]) -> datetime:
+    """The wave's first tip (as stored with its legs), else the earliest leg tip."""
+    return legs[0].get("first_tip") or min(safety.tip_of(l) for l in legs)
+
+
 def _blind_to_post(conn, sport: str, now: datetime) -> list[dict]:
     """Recorded blind plays whose game has not started (the ledger decides which are still unposted)."""
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -208,7 +240,7 @@ _EV_SELECT = ", ".join(f"e.{c} AS ev_{c}" for c in _EVENT_COLS.split(", "))
 
 
 def _receipt_candidates(conn, sport: str, now: datetime) -> list[dict]:
-    """Graded wins of blind plays and Top-5 legs from the last few slates, with their event."""
+    """Graded wins of blind plays from the last few slates, with their event."""
     since = et_date(now) - timedelta(days=RECEIPT_DAYS)
     out = []
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -216,11 +248,6 @@ def _receipt_candidates(conn, sport: str, now: datetime) -> list[dict]:
                         {_EV_JOIN} {_WIN} WHERE x.sport = %s AND x.slate_date >= %s ORDER BY x.n""",
                     (sport, since))
         out += [{**dict(r), "kind": "blind"} for r in cur.fetchall()]
-        cur.execute(f"""SELECT x.*, NULL::int AS n, NULL::jsonb AS panel, NULL::text AS position, {_EV_SELECT},
-                               res.result FROM edge_nightly_legs x {_EV_JOIN} {_WIN}
-                        WHERE x.sport = %s AND x.kind = 'top' AND x.slate_date >= %s
-                        ORDER BY x.slate_date, x.rank""", (sport, since))
-        out += [{**dict(r), "kind": "value"} for r in cur.fetchall()]
     conn.rollback()
     for r in out:
         r["event"] = {c: r.pop(f"ev_{c}") for c in _EVENT_COLS.split(", ")}
@@ -473,7 +500,7 @@ class _Pass:
         if sport in VALUE_SPORTS:
             await self.guarded(f"{sport} value", self.value, sport)
         await self.guarded(f"{sport} blind", self.blind, sport, live)
-        await self.guarded(f"{sport} final", self.finals, sport)
+        await self.guarded(f"{sport} final", self.finals, sport)  # off unless "final" is in social_kinds
         await self.guarded(f"{sport} receipt", self.receipts, sport)
 
     async def cheatsheet(self, sport: str, live) -> None:
@@ -500,31 +527,37 @@ class _Pass:
                          recheck=lambda t: len(far_enough(rows, t)) == len(rows))
         await self.publish(sport, "cheatsheet", key, build)
 
-    async def render_value(self, sport: str, day: date, legs: list[dict]) -> bytes:
-        legs = [{**l, "rank": int(l["rank"]) + 1} for l in legs]  # stored 0-based, shown 1-based
+    async def render_value(self, sport: str, day: date, legs: list[dict],
+                           first_tip: datetime | None = None) -> list[bytes]:
+        legs = [{**l, "rank": i + 1} for i, l in enumerate(legs)]  # numbered 1.. within the wave's card
         _assign_teams(self.conn, sport, legs)
         return cards.render_value(sport, day, legs, await self.faces(sport, legs), legs[0]["locked_at"],
-                                  logos=await self.logos(sport, (l.get("team") for l in legs)))
+                                  logos=await self.logos(sport, (l.get("team") for l in legs)),
+                                  title_time=first_tip or _first_tip(legs))
 
     async def value(self, sport: str) -> None:
+        """One post per locked wave: the wave's picks, each game 10+ minutes from tip."""
         if not ledger.enabled("value", sport):
             return
-        key = f"value:{sport}:{self.today.isoformat()}"
+        for wave, legs in sorted(_wave_legs(self.conn, sport, self.today).items()):
+            if legs:
+                await self.value_wave(sport, wave, legs)
+
+    async def value_wave(self, sport: str, wave: int, legs: list[dict]) -> None:
+        key = f"value:{sport}:{self.today.isoformat()}:{wave}"
         if self.settled("value", key):
             return
-        legs = _top_legs(self.conn, sport, self.today)
-        if not legs:
-            return  # not locked yet
+        first_tip = _first_tip(legs)
 
         def lead_ok(t: datetime) -> bool:
             return safety.value_ok(legs, t) and all(safety.tip_of(l) >= t + VALUE_MIN_LEAD for l in legs)
 
         async def build():
             if not lead_ok(self.now):
-                return Skip("a Top-5 game starts within 10 minutes or has started")
-            png = await self.render_value(sport, self.today, legs)
-            return Draft([content.value_text(sport, legs[0]["locked_at"])], [[png]], {"legs": len(legs)},
-                         recheck=lead_ok)
+                return Skip("a game in this wave starts within 10 minutes or has started")
+            pngs = await self.render_value(sport, self.today, legs, first_tip)
+            return Draft([content.value_text(sport, legs[0]["locked_at"], first_tip)], [pngs],
+                         {"legs": len(legs), "wave": wave}, recheck=lead_ok)
         await self.publish(sport, "value", key, build)
 
     def blind_spaced(self, sport: str) -> bool:
@@ -550,8 +583,9 @@ class _Pass:
         if await self.post_recorded(sport, current, tips) or self.stopped():
             return
         top5 = {l["player"] for l in _top_legs(self.conn, sport, self.today)}
-        if sport in VALUE_SPORTS:  # not locked yet: today's likely 5 (no value post, nothing to keep off)
-            top5 |= {r["player"] for r in nightly.top_picks(nightly.top5_eligible(rows))}
+        if sport in VALUE_SPORTS:  # games not locked yet: each one's likely pick (NFL has no value post)
+            unlocked = _unlocked_event_ids(self.conn, sport, self.today)
+            top5 |= {r["player"] for r in nightly.pick_per_game(rows, unlocked, set())}
         panels = blind.build_panels(self.conn, sport, rows, self.now)
         for pick in blind.select(rows, top5, panels, self.now):
             if blind.record(self.conn, sport, [pick], panels, self.now):  # [] = refused (slate limits)
@@ -634,22 +668,11 @@ class _Pass:
     async def receipts(self, sport: str) -> None:
         if not ledger.enabled("receipt", sport):
             return
-        blind_bets = set()
         cands = _receipt_candidates(self.conn, sport, self.now)
-        for r in cands:  # only a blind play that actually went out covers its bet
-            if r["kind"] == "blind" and self.was_posted("blind", f"blind:{sport}:{r['n']}"):
-                blind_bets.add(_bet_key(r))
         checked: dict[str, bool] = {}
         for r in cands:
-            if r["kind"] == "blind":
-                orig = ("blind", f"blind:{sport}:{r['n']}")
-                key = f"receipt:blind:{sport}:{r['n']}"
-            else:
-                if _bet_key(r) in blind_bets:
-                    continue  # the blind receipt covers this bet
-                slate = r["slate_date"]
-                orig = ("value", f"value:{sport}:{slate.isoformat()}")
-                key = f"receipt:value:{sport}:{slate.isoformat()}:{r['rank']}"
+            orig = ("blind", f"blind:{sport}:{r['n']}")
+            key = f"receipt:blind:{sport}:{r['n']}"
             if self.settled("receipt", key):
                 continue
             original = self.was_posted(*orig)
@@ -695,8 +718,9 @@ class _Pass:
         try:
             if r["kind"] == "blind":
                 return cards.render_blind(blind.to_card(r, _slate_tips(self.conn, sport, r["slate_date"])))
-            legs = _top_legs(self.conn, sport, r["slate_date"])
-            return await self.render_value(sport, r["slate_date"], legs) if legs else None
+            legs = _wave_legs(self.conn, sport, r["slate_date"]).get(r.get("wave"))
+            pngs = await self.render_value(sport, r["slate_date"], legs) if legs else None
+            return pngs[0] if pngs else None  # a receipt quotes one image
         except Exception:  # noqa: BLE001
             log.exception("social: original card re-render failed")
             self._rollback()
