@@ -1,13 +1,18 @@
 # backend/src/edge/nightly.py
-"""Tonight's top 5: the night's best NBA props, plus a parlay at one book, locked an hour before
-the first game and graded like every other pick.
+"""Tonight's picks: one pick per NBA game, locked per tip wave, plus a parlay at one book, graded like
+every other pick.
+
+Games tipping within an hour of a wave's first tip form a wave; the wave locks an hour before that
+first tip, so every pick locks 60-120 minutes before its own game. Each game gets its best qualifying
+prop. If the worker was down at lock time, the wave locks late and games inside 30 minutes of tip get
+no pick. Each locked wave is recorded in edge_nightly_waves, so a game with no pick never re-forms a wave.
 
 Picks come from the same board rows (views.ev_rows). A pick qualifies when 5+ books set its fair
 price, it isn't marked "verify", recent form isn't cold, the model gives it 50%+ to win and its edge
 is 10% or less (bigger edges are mostly stale or wrong lines: they hit about 5 points under their fair
-price). The card is built for hit rate: 55%+ bets go first, by edge, and 50-55% bets fill the open
-spots, so small slates still get five picks. Results come from the matching
-edge_opportunities row: a prop's result is the same at every book and price.
+price). Bets of 55%+ rank first, by edge. The parlay comes from the first wave that can fill it (3+
+games at one book). Results come from the matching edge_opportunities row: a prop's result is the
+same at every book and price.
 """
 from __future__ import annotations
 
@@ -154,18 +159,25 @@ def _day_bounds(day: date) -> tuple[datetime, datetime]:
 
 
 def _tips(conn, sport: SportConfig, day: date) -> list[datetime]:
+    return [tip for _, tip in todays_games(conn, sport, day)]
+
+
+def todays_games(conn, sport: SportConfig, day: date) -> list[tuple[str, datetime]]:
+    """(event_id, tip) of the ET day's games that aren't marked unavailable."""
     lo, hi = _day_bounds(day)
     with conn.cursor() as cur:
-        cur.execute("""SELECT commence_time FROM edge_events WHERE sport = %s AND status <> 'unavailable'
-                       AND commence_time >= %s AND commence_time < %s""", (sport.key, lo, hi))
-        return [r[0] for r in cur.fetchall()]
+        cur.execute("""SELECT event_id, commence_time FROM edge_events WHERE sport = %s
+                       AND status <> 'unavailable' AND commence_time >= %s AND commence_time < %s
+                       ORDER BY commence_time, event_id""", (sport.key, lo, hi))
+        return [(r[0], r[1]) for r in cur.fetchall()]
 
 
-def _locked(conn, sport: SportConfig, day: date) -> bool:
+def locked_event_ids(conn, sport_slug: str, day: date) -> set[str]:
+    """Games covered by a locked wave tonight, with or without a pick."""
     with conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM edge_nightly_legs WHERE sport = %s AND slate_date = %s LIMIT 1",
-                    (sport.slug, day))
-        return cur.fetchone() is not None
+        cur.execute("SELECT event_ids FROM edge_nightly_waves WHERE sport = %s AND slate_date = %s",
+                    (sport_slug, day))
+        return {e for (ids,) in cur.fetchall() for e in ids}
 
 
 def _blind_players(conn, sport: SportConfig, day: date) -> set[str]:
@@ -180,40 +192,74 @@ def _blind_players(conn, sport: SportConfig, day: date) -> set[str]:
         return {r[0] for r in cur.fetchall()}
 
 
+LATE_GRACE = timedelta(minutes=1)  # a lock this far past its time counts as late
+
+
+def _insert_leg(cur, sport, day, kind, rank, wave, now, r) -> None:
+    cur.execute(
+        """INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, wave, locked_at, event_id, matchup,
+               commence_time, market, market_label, player, side, line, bet, book, price, fair_prob,
+               ev, n_books, form)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT (sport, slate_date, kind, rank) DO NOTHING""",
+        (sport.slug, day, kind, rank, wave, now, r["event_id"], r["matchup"], r["commence_time"],
+         r["market"], r["market_label"], r["player"], r["side"], r["line"], r["bet"], r["book"],
+         r["price"], r["fair_prob"], r["ev"], r["n_books"], json.dumps(r["form"]) if r.get("form") else None))
+
+
 def maybe_lock(conn, now: datetime, sport: SportConfig = NBA) -> int:
-    """Lock tonight's picks once, from an hour before the first game. If the worker was down at
-    lock time it locks late from the games not yet started. Today's blind-play players are left out
-    (blind posting live). Returns legs written."""
+    """Lock each tip wave's picks (one per game) from an hour before the wave's first tip. A wave the
+    worker reaches late locks only the games still 30+ minutes from tip. A wave whose time has come is
+    locked even with no picks, so its games are never retried. Today's blind-play players and players
+    already picked tonight are left out. Returns legs written."""
     day = slate_date(now)
-    when = lock_at(_tips(conn, sport, day))
-    if when is None or now < when or _locked(conn, sport, day):
+    locked = locked_event_ids(conn, sport.slug, day)
+    games = [g for g in todays_games(conn, sport, day) if g[0] not in locked]
+    due = [w for w in waves(games) if w.lock_at <= now]
+    if not due:
         return 0
+    tips = dict(games)
     lo, hi = _day_bounds(day)
     rows = [r for r in views.ev_rows(conn, now, sport=sport)
             if lo <= datetime.fromisoformat(r["commence_time"]) < hi]
     blind = _blind_players(conn, sport, day)
-    ok = [r for r in top5_eligible(rows) if r["player"] not in blind]
-    top, parlay = top_picks(ok), best_parlay(ok)
-    if not top:
-        return 0  # nothing qualifies yet; try again next tick
-    legs = [("top", i, r) for i, r in enumerate(top)]
-    legs += [("parlay", i, r) for i, r in enumerate(parlay["legs"])] if parlay else []
     with conn.cursor() as cur:
-        for kind, rank, r in legs:
-            cur.execute(
-                """INSERT INTO edge_nightly_legs (sport, slate_date, kind, rank, locked_at, event_id, matchup,
-                       commence_time, market, market_label, player, side, line, bet, book, price, fair_prob,
-                       ev, n_books, form)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT (sport, slate_date, kind, rank) DO NOTHING""",
-                (sport.slug, day, kind, rank, now, r["event_id"], r["matchup"], r["commence_time"],
-                 r["market"], r["market_label"], r["player"], r["side"], r["line"], r["bet"], r["book"],
-                 r["price"], r["fair_prob"], r["ev"], r["n_books"],
-                 json.dumps(r["form"]) if r.get("form") else None))
-    conn.commit()
-    log.info("nightly %s %s locked: %d top, parlay %s", sport.slug, day, len(top),
-             parlay["book"] if parlay else None)
-    return len(legs)
+        cur.execute("SELECT count(*) FROM edge_nightly_waves WHERE sport = %s AND slate_date = %s",
+                    (sport.slug, day))
+        wave_no = cur.fetchone()[0]
+        cur.execute("""SELECT COALESCE(max(rank) FILTER (WHERE kind = 'top'), -1),
+                              count(*) FILTER (WHERE kind = 'parlay'),
+                              COALESCE(array_agg(player) FILTER (WHERE kind = 'top'), '{}')
+                       FROM edge_nightly_legs WHERE sport = %s AND slate_date = %s""", (sport.slug, day))
+        last_rank, parlays, picked = cur.fetchone()
+    rank, have_parlay, skip = last_rank + 1, parlays > 0, blind | set(picked)
+    written = 0
+    for w in due:
+        late = now > w.lock_at + LATE_GRACE
+        ids = {e for e in w.event_ids if not late or tips[e] - now >= LATE_LOCK_MIN_LEAD}
+        picks = pick_per_game(rows, ids, skip)
+        parlay = None
+        if not have_parlay:
+            parlay = best_parlay([r for r in top5_eligible(rows) if r["event_id"] in ids
+                                  and r["player"] not in skip])
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO edge_nightly_waves (sport, slate_date, wave, first_tip, locked_at,
+                               event_ids, picks) VALUES (%s,%s,%s,%s,%s,%s,%s)
+                           ON CONFLICT (sport, slate_date, wave) DO NOTHING""",
+                        (sport.slug, day, wave_no, w.first_tip, now, json.dumps(list(w.event_ids)), len(picks)))
+            for i, r in enumerate(picks):
+                _insert_leg(cur, sport, day, "top", rank + i, wave_no, now, r)
+            for i, r in enumerate(parlay["legs"] if parlay else []):
+                _insert_leg(cur, sport, day, "parlay", i, wave_no, now, r)
+        conn.commit()
+        log.info("nightly %s %s wave %d locked%s: %d picks, parlay %s", sport.slug, day, wave_no,
+                 " late" if late else "", len(picks), parlay["book"] if parlay else None)
+        written += len(picks) + (len(parlay["legs"]) if parlay else 0)
+        rank += len(picks)
+        skip |= {r["player"] for r in picks}
+        have_parlay = have_parlay or parlay is not None
+        wave_no += 1
+    return written
 
 
 def _leg_out(r: dict) -> dict:
