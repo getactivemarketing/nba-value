@@ -3,9 +3,10 @@
 the first game and graded like every other pick.
 
 Picks come from the same board rows (views.ev_rows). A pick qualifies when 5+ books set its fair
-price, it isn't marked "verify", recent form isn't cold, the model gives it 55%+ to win (the card is
-built for hit rate, not the longest prices) and its edge is 10% or less (bigger edges are mostly stale
-or wrong lines: they hit about 5 points under their fair price). Results come from the matching
+price, it isn't marked "verify", recent form isn't cold, the model gives it 50%+ to win and its edge
+is 10% or less (bigger edges are mostly stale or wrong lines: they hit about 5 points under their fair
+price). The card is built for hit rate: 55%+ bets go first, by edge, and 50-55% bets fill the open
+spots, so small slates still get five picks. Results come from the matching
 edge_opportunities row: a prop's result is the same at every book and price.
 """
 from __future__ import annotations
@@ -29,7 +30,8 @@ log = logging.getLogger(__name__)
 
 LOCK_BEFORE_FIRST_TIP = timedelta(minutes=60)
 MIN_BOOKS = 5
-MIN_FAIR_PROB = 0.55
+MIN_FAIR_PROB = 0.55   # likely winners: ranked first
+FILL_FAIR_PROB = 0.50  # fill the open spots from here
 MAX_EV = 0.10
 TOP_N = 5
 MIN_PARLAY_LEGS = 3
@@ -46,13 +48,17 @@ def eligible(rows: list[dict]) -> list[dict]:
 
 
 def top5_eligible(rows: list[dict]) -> list[dict]:
-    """Eligible props the Top 5 and its parlay may use: likely winners with a believable edge."""
-    return [r for r in eligible(rows) if r["fair_prob"] >= MIN_FAIR_PROB and r["ev"] <= MAX_EV]
+    """Eligible props the Top 5 and its parlay may use: coin flips or better with a believable edge."""
+    return [r for r in eligible(rows) if r["fair_prob"] >= FILL_FAIR_PROB and r["ev"] <= MAX_EV]
 
 
-def one_per_game(rows: list[dict], n: int) -> list[dict]:
+def _likely_first(r: dict) -> tuple:
+    return (r["fair_prob"] >= MIN_FAIR_PROB, r["ev"])
+
+
+def one_per_game(rows: list[dict], n: int, key=lambda r: r["ev"]) -> list[dict]:
     games, players, out = set(), set(), []
-    for r in sorted(rows, key=lambda r: r["ev"], reverse=True):
+    for r in sorted(rows, key=key, reverse=True):
         if r["event_id"] in games or r["player"] in players:
             continue
         out.append(r)
@@ -64,8 +70,9 @@ def one_per_game(rows: list[dict], n: int) -> list[dict]:
 
 
 def top_picks(rows: list[dict], n: int = TOP_N) -> list[dict]:
-    """Best edge first; one pick per game and per player, so the picks don't ride on one game."""
-    return one_per_game(rows, n)
+    """Likely winners first, then the rest, each by best edge; one pick per game and per player, so
+    the picks don't ride on one game."""
+    return one_per_game(rows, n, key=_likely_first)
 
 
 def _parlay_price(legs: list[dict]) -> dict:
@@ -81,7 +88,7 @@ def best_parlay(rows: list[dict], n: int = TOP_N) -> dict | None:
     chances multiply."""
     best = None
     for book in sorted({r["book"] for r in rows}):
-        legs = one_per_game([r for r in rows if r["book"] == book], n)
+        legs = one_per_game([r for r in rows if r["book"] == book], n, key=_likely_first)
         if len(legs) < MIN_PARLAY_LEGS:
             continue
         cand = {"book": book, "legs": legs, **_parlay_price(legs)}
