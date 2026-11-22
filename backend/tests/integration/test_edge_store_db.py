@@ -1636,3 +1636,32 @@ def test_nightly_api_groups_waves_and_keeps_the_top5_record(conn, monkeypatch):
     legacy_cards = [c for c in later["history"] if c["legacy"]]
     assert len(legacy_cards) == 3 and len(later["history"]) == 4
     assert out["record"]["top"]["n"] == 0 and out["legacy_record"]["top"]["n"] == 3
+
+
+def test_nightly_legacy_only_slate_renders_as_legacy_with_no_waves(conn):
+    from src.edge import nightly
+    with conn.cursor() as cur:
+        _legacy_leg(cur, date(2026, 11, 11), 0, "old0", "L1")
+        _legacy_leg(cur, date(2026, 11, 11), 1, "old1", "L2")
+    conn.commit()
+    t = nightly.nightly(conn, TIP0 - timedelta(minutes=55))["tonight"]
+    assert t["legacy"] is True
+    assert t["waves"] == []
+    assert [l["player"] for l in t["top"]] == ["L1", "L2"]
+
+
+def test_nightly_mixed_slate_groups_wave_rows_and_keeps_legacy_only_in_top(conn, monkeypatch):
+    from src.edge import nightly
+    tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=30)}
+    _games(conn, tips)
+    _board(monkeypatch, [_row(e, t) for e, t in tips.items()])
+    with conn.cursor() as cur:
+        _legacy_leg(cur, date(2026, 11, 11), 0, "old0", "L1")
+        _legacy_leg(cur, date(2026, 11, 11), 1, "old1", "L2")
+    conn.commit()
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2
+    t = nightly.nightly(conn, TIP0 - timedelta(minutes=55))["tonight"]
+    assert t["legacy"] is True
+    assert [l["player"] for l in t["top"]] == ["L1", "L2", "Pa", "Pb"]
+    assert len(t["waves"]) == 1
+    assert [l["player"] for l in t["waves"][0]["legs"]] == ["Pa", "Pb"]
