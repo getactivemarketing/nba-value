@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 from psycopg2.extras import RealDictCursor
@@ -29,6 +30,8 @@ from src.edge.social import ledger as social_ledger
 log = logging.getLogger(__name__)
 
 LOCK_BEFORE_FIRST_TIP = timedelta(minutes=60)
+WAVE_SPAN = timedelta(minutes=60)           # games tipping within this of a wave's first tip join it
+LATE_LOCK_MIN_LEAD = timedelta(minutes=30)  # a late wave still locks only if this far from its first tip
 MIN_BOOKS = 5
 MIN_FAIR_PROB = 0.55   # likely winners: ranked first
 FILL_FAIR_PROB = 0.50  # fill the open spots from here
@@ -108,6 +111,31 @@ def parlay_result(legs: list[dict]) -> tuple[str | None, float | None]:
     if not winners:
         return "push", 0.0
     return "win", round(math.prod(american_to_decimal(int(l["price"])) for l in winners) - 1, 4)
+
+
+@dataclass(frozen=True)
+class Wave:
+    first_tip: datetime
+    lock_at: datetime
+    event_ids: tuple[str, ...]  # in tip order
+
+
+def waves(games: list[tuple[str, datetime]]) -> list[Wave]:
+    """Group (event_id, tip) games into waves: a game joins the open wave if it tips strictly less
+    than WAVE_SPAN after that wave's first tip, otherwise it starts the next wave."""
+    out: list[tuple[datetime, list[str]]] = []
+    for event_id, tip in sorted(games, key=lambda g: g[1]):
+        if out and tip - out[-1][0] < WAVE_SPAN:
+            out[-1][1].append(event_id)
+        else:
+            out.append((tip, [event_id]))
+    return [Wave(first, first - LOCK_BEFORE_FIRST_TIP, tuple(ids)) for first, ids in out]
+
+
+def pick_per_game(rows: list[dict], event_ids: set[str], skip_players: set[str]) -> list[dict]:
+    """The best Top 5-eligible prop in each of the given games, skipping already-picked players."""
+    pool = [r for r in top5_eligible(rows) if r["event_id"] in event_ids and r["player"] not in skip_players]
+    return one_per_game(pool, n=len(event_ids), key=_likely_first)
 
 
 def lock_at(tips: list[datetime]) -> datetime | None:

@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from src.edge import nightly
+from src.edge.players import ET
 
 NOW = datetime(2026, 11, 11, 23, 0, tzinfo=timezone.utc)  # 6 pm ET
 
@@ -90,3 +91,26 @@ def test_lock_time_is_an_hour_before_the_first_game_of_the_et_day():
     assert nightly.lock_at([]) is None
     assert nightly.slate_date(NOW) == date(2026, 11, 11)
     assert nightly.slate_date(NOW + timedelta(hours=4)) == date(2026, 11, 11)  # 11 pm ET, same slate
+
+
+def _t(h, m):  # ET wall time on 2026-11-18 -> aware UTC
+    return datetime(2026, 11, 18, h, m, tzinfo=ET).astimezone(timezone.utc)
+
+
+def test_waves_group_games_tipping_within_an_hour_of_the_first():
+    games = [("a", _t(19, 10)), ("b", _t(19, 42)), ("c", _t(20, 11)), ("d", _t(20, 12)), ("e", _t(21, 48)),
+             ("f", _t(22, 11))]
+    w = nightly.waves(games)
+    assert [x.event_ids for x in w] == [("a", "b"), ("c", "d"), ("e", "f")]
+    assert w[0].lock_at == _t(18, 10) and w[2].first_tip == _t(21, 48)
+
+
+def test_a_game_exactly_an_hour_later_starts_the_next_wave():
+    assert [x.event_ids for x in nightly.waves([("a", _t(19, 0)), ("b", _t(20, 0))])] == [("a",), ("b",)]
+
+
+def test_pick_per_game_takes_each_games_best_and_skips_players():
+    rows = [row("A", "g1", fair=0.52, ev=0.09), row("B", "g1", fair=0.58, ev=0.03),
+            row("C", "g2", fair=0.60, ev=0.05), row("D", "g3", fair=0.60, ev=0.05)]
+    picks = nightly.pick_per_game(rows, {"g1", "g2"}, skip_players={"C"})
+    assert [r["player"] for r in picks] == ["B"]
