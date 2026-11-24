@@ -14,7 +14,14 @@ def row(player, game, book="betmgm", ev=0.05, price=-150, fair=0.62, n_books=8, 
             "market": market, "market_label": "Points", "player": player, "side": "over", "line": 20.5,
             "bet": f"{player} Over 20.5 Points", "book": book, "price": price, "fair_prob": fair, "ev": ev,
             "n_books": n_books, "verify": verify, "form": {"hits": 6, "games": 10, "rate": 0.6},
-            "form_flag": flag}
+            "form_flag": flag, "bdl_player_id": 1}
+
+
+def test_eligible_skips_players_not_matched_to_box_scores():
+    """A player with no box-score id can never be graded (11-23: Nic Claxton blocked the recap)."""
+    unmatched = {**row("Claxton", "g2"), "bdl_player_id": None}
+    assert [r["player"] for r in nightly.eligible([row("A", "g1"), unmatched])] == ["A"]
+    assert nightly.pick_per_game([unmatched], {"g2"}, set()) == []
 
 
 def test_eligible_keeps_only_well_priced_props_that_are_not_cold():

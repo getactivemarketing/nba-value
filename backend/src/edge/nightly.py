@@ -50,9 +50,10 @@ LEG_FIELDS = ("event_id", "matchup", "commence_time", "market", "market_label", 
 # ---- pure selection -------------------------------------------------------------------------
 
 def eligible(rows: list[dict]) -> list[dict]:
-    """Well-priced props that aren't cold (blind plays start from these too)."""
-    return [r for r in rows if r["player"] and r["n_books"] >= MIN_BOOKS and not r["verify"]
-            and not r.get("form_flag")]
+    """Well-priced props that aren't cold (blind plays start from these too). The player must be matched
+    to box scores (`bdl_player_id`): an unmatched player's prop can never be graded."""
+    return [r for r in rows if r["player"] and r.get("bdl_player_id") is not None and r["n_books"] >= MIN_BOOKS
+            and not r["verify"] and not r.get("form_flag")]
 
 
 def top5_eligible(rows: list[dict]) -> list[dict]:

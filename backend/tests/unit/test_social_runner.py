@@ -92,7 +92,7 @@ def _play(n=1, **kw):
 def _live(**kw):
     return {"event_id": "e1", "market": "player_points", "player": "A One", "side": "over", "line": 20.5,
             "book": "fanduel", "price": 116, "ev": 0.06, "fair_prob": 0.49, "commence_time": TIP.isoformat(), "n_books": 9,
-            "verify": False, "form_flag": False, **kw}
+            "verify": False, "form_flag": False, "bdl_player_id": 1, **kw}
 
 
 @pytest.fixture
@@ -966,6 +966,22 @@ async def test_recap_treats_postponed_games_as_void(world, monkeypatch):
     assert len(p.calls) == 1
     assert [x["result"] for x in seen[0]] == ["win", "void", "void"]
     assert "Picks: 1-0 +1.00u" in p.calls[0][0][0] and "Blind" not in p.calls[0][0][0]
+
+
+async def test_recap_voids_a_play_still_ungraded_long_after_a_final(world, monkeypatch):
+    """11-23: a pick on a player missing from the box scores never got a grade and held the recap
+    forever. Once its game is final and the tip is UNGRADED_VOID_AFTER past, it counts as void."""
+    _posted(world, ("value", "value:nba:2026-11-16:0"))
+    seen = []
+    monkeypatch.setattr(cards, "render_recap", lambda sport, slate, plays, faces, **k: seen.append(plays) or [b"a"])
+    world.recap_plays = [_rp(), _rp(n=2, result=None)]
+    p = FakePoster()
+    await step(TIP + runner.UNGRADED_VOID_AFTER - timedelta(minutes=1), p)
+    assert p.calls == []  # a grade may still come
+    await step(TIP + runner.UNGRADED_VOID_AFTER, p)
+    assert len(p.calls) == 1
+    assert [x["result"] for x in seen[0]] == ["win", "void"]
+    assert "Picks: 1-0 +1.00u" in p.calls[0][0][0]
 
 
 async def test_recap_with_only_void_plays_still_posts_without_totals_line(world):

@@ -1290,7 +1290,7 @@ def _row(eid, tip, player=None, book="betmgm", ev=0.08):
     return {"event_id": eid, "matchup": "Detroit Pistons @ Boston Celtics", "commence_time": tip.isoformat(),
             "market": "player_points", "market_label": "Points", "player": player, "side": "over", "line": 20.5,
             "bet": f"{player} Over 20.5 Points", "book": book, "price": 100, "fair_prob": 0.55, "ev": ev,
-            "n_books": 8, "verify": False, "form": {"hits": 6, "games": 10, "rate": 0.6}, "form_flag": False}
+            "n_books": 8, "verify": False, "form": {"hits": 6, "games": 10, "rate": 0.6}, "form_flag": False, "bdl_player_id": 1}
 
 
 def _board(monkeypatch, rows):
@@ -1407,7 +1407,8 @@ def test_nightly_lock_leaves_out_todays_blind_play_players(conn, monkeypatch, so
          "commence_time": (tip + timedelta(hours=i)).isoformat(), "market": "player_points",
          "market_label": "Points", "player": f"P{i}", "side": "over", "line": 20.5,
          "bet": f"P{i} Over 20.5 Points", "book": "betmgm", "price": 100, "fair_prob": 0.55,
-         "ev": 0.1 - i / 100, "n_books": 8, "verify": False, "form": None, "form_flag": False} for i in range(3)])
+         "ev": 0.1 - i / 100, "n_books": 8, "verify": False, "form": None, "form_flag": False,
+         "bdl_player_id": i + 1} for i in range(3)])
     with conn.cursor() as cur:  # P0 is today's blind play; P1's blind play was yesterday
         for n, player, day in ((1, "P1", date(2026, 11, 10)), (2, "P0", date(2026, 11, 11))):
             cur.execute("""INSERT INTO edge_blind_plays (sport, n, slate_date, event_id, market, market_label,

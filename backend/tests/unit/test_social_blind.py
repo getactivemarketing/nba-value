@@ -14,7 +14,7 @@ def row(player="A One", event="e1", ev=0.10, tip=TIP, market="player_points", si
     r = {"event_id": event, "matchup": "Detroit Pistons @ Boston Celtics", "commence_time": tip.isoformat(),
          "market": market, "market_label": "Points", "player": player, "side": side, "line": line,
          "bet": "x", "book": "fanduel", "price": 116, "fair_prob": 0.49, "ev": ev, "n_books": 9,
-         "verify": False, "form_flag": False, "form": {"hits": 8, "games": 10, "rate": 0.8}}
+         "verify": False, "form_flag": False, "form": {"hits": 8, "games": 10, "rate": 0.8}, "bdl_player_id": 1}
     r.update(kw)
     return r
 

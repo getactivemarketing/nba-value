@@ -34,6 +34,7 @@ from src.utils.redact import redact
 log = logging.getLogger(__name__)
 
 VOID_AFTER = timedelta(hours=6)  # a not-completed game with a void status is settled this long past its tip
+UNGRADED_VOID_AFTER = timedelta(hours=8)  # a play still ungraded this long past a final game's tip counts as void
 
 CHEATSHEET_AT = {"nba": (time(11, 0), frozenset(range(7))),
                  "nfl": (time(10, 0), frozenset({3, 6, 0}))}  # Thu, Sun, Mon (MNF)
@@ -674,6 +675,12 @@ class _Pass:
             return True
         return safety.is_void_status(e.get("status")) and self.now - safety.tip_of(e) >= VOID_AFTER
 
+    def _never_graded(self, p: dict) -> bool:
+        """An ungraded play whose game is final and whose tip is UNGRADED_VOID_AFTER past: its grade is not
+        coming (e.g. a player missing from the box scores, 11-23)."""
+        e = p.get("event")
+        return bool(e and e.get("completed")) and self.now - safety.tip_of(e) >= UNGRADED_VOID_AFTER
+
     async def recap(self, sport: str) -> None:
         """One post per slate (today's, or yesterday's after midnight) once every posted pick and
         blind play is graded and its game is a verified final, or will never be played (void)."""
@@ -694,7 +701,8 @@ class _Pass:
             if not plays:
                 continue
             for p in plays:  # never override a graded result
-                if p.get("result") is None and safety.is_void_status(p.get("event_status")):
+                if p.get("result") is None and (safety.is_void_status(p.get("event_status"))
+                                                or self._never_graded(p)):
                     p["result"], p["profit_units"] = "void", None
             ungraded = [p for p in plays if p.get("result") is None]
             if ungraded:
