@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from src.config import settings
 from src.database import init_edge_tables
-from src.edge import grading, matchups, matchups_store, nfl_injuries, nightly, nfl_players, opportunities, players, schedule, store, tagging
+from src.edge import grading, matchups, matchups_store, nfl_injuries, nightly, nfl_players, opportunities, players, rechecks, schedule, store, tagging
 from src.edge.client import EdgeOddsClient, OddsApiError, Usage
 from src.edge.config import LINE_MARKETS, SportConfig, enabled_sports, state_key
 from src.edge.engine import price_quotes
@@ -309,6 +309,7 @@ async def _tick_sport(conn, client, bdl, sport: SportConfig, state: dict, factor
     events = store.upcoming_events(conn, now, hours=window, sport=sport.key)
     plan = schedule.plan_polls(events, now, factor, window)
     touched: list[str] = []
+    props_polled: list[str] = []
 
     if plan.lines:
         data, usage = await client.get_game_odds(sport)
@@ -345,9 +346,11 @@ async def _tick_sport(conn, client, bdl, sport: SportConfig, state: dict, factor
             elif nfl_bdl is not None and settings.edge_nfl_players:
                 await nfl_players.resolve_new_players(conn, nfl_bdl, quotes, by_id[eid], now)
         touched.append(eid)
+        props_polled.append(eid)
 
     tagger = _tagger_for(conn, now, touched, sport)
     out["opportunities"] = _reprice(conn, sorted(set(touched)), events, now, factor, window, tagger)
+    out["rechecks"] = rechecks.safe_record(conn, props_polled, now)
 
     # Scores while this sport's games are live.
     last_scores = _parse(state.get(state_key(sport, "last_scores_poll")))

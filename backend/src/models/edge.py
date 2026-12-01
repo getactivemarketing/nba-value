@@ -127,6 +127,17 @@ class EdgeOpportunity(Base):
     tags: Mapped[list | None] = mapped_column(JSONB)  # [{key, direction}] shown when first seen (NFL)
 
 
+class EdgeRecheck(Base):
+    """Observe-only: what each NBA prop pick looked like at the first poll 5+ minutes later."""
+    __tablename__ = "edge_rechecks"
+    opportunity_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    still_offered: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    price_at_check: Mapped[int | None] = mapped_column(Integer)
+    fair_prob: Mapped[float | None] = mapped_column(Numeric(6, 5))
+    ev: Mapped[float | None] = mapped_column(Numeric(7, 5))
+
+
 class EdgeApiCall(Base):
     __tablename__ = "edge_api_calls"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

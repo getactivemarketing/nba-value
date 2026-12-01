@@ -40,7 +40,7 @@ from src.models.nfl_prediction_snapshot import NFLPredictionSnapshot
 from src.models.edge import (EdgeApiCall, EdgeBlindPlay, EdgeBtPick, EdgeBtSnapshot, EdgeEmailSignup, EdgeEvent, EdgeNflGame, EdgeNightlyLeg, EdgeNightlyWave,
                              EdgeNflInjury, EdgeNflPlayer, EdgeNflPlayerGame, EdgeNflPlayerWeek,
                              EdgeNflSnap, EdgeNflTeamWeek, EdgeOpportunity, EdgePlayer,
-                             EdgePlayerGame, EdgeQuote, EdgeQuoteHistory, EdgeSocialPost, EdgeTagStatus, EdgeWorkerState)
+                             EdgePlayerGame, EdgeQuote, EdgeQuoteHistory, EdgeRecheck, EdgeSocialPost, EdgeTagStatus, EdgeWorkerState)
 
 __all__ = [
     # NBA Models
@@ -95,6 +95,7 @@ __all__ = [
     "EdgePlayerGame",
     "EdgeQuote",
     "EdgeQuoteHistory",
+    "EdgeRecheck",
     "EdgeTagStatus",
     "EdgeWorkerState",
     "EdgeNightlyLeg",
