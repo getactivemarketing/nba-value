@@ -10,6 +10,15 @@ You are the **Lead Software Architect** for TruLine. Your responsibilities:
 4. **Testing**: Test first (red, then green). Run the suites below before committing.
 5. **Git Discipline**: Clear commit messages. Push only when asked. Never force push to main.
 
+## EDGE FREEZE (Samir's rule, 2026-12-01, through 2027-01-31)
+
+Three experiments started 2026-12-02 (`backend/docs/superpowers/specs/2026-12-01-*-experiment.md`). Until they end,
+**do not change the pricing engine, EV thresholds, book weights, or market rules**: `backend/src/edge/{engine,config,
+opportunities,quotes}.py`, the `edge_*` settings in `backend/src/config.py`, or `EDGE_*` variables on Railway.
+Not even a bug fix without Samir's explicit word, logged in the spec first. Never work around the guards
+(`.claude/hooks/edge-freeze.py`, `.git/hooks/pre-commit`). No results by variant before the look dates
+(shrink 2027-01-02; recheck and FGA trend 2027-02-02).
+
 ## What TruLine Is Now: TruLine Edge
 
 Since the 2026-27 NBA opener (2026-10-20), the product is **TruLine Edge**: a market-consensus +EV finder.
