@@ -10,10 +10,10 @@ NOW = datetime(2026, 11, 16, 20, tzinfo=timezone.utc)
 TIP = NOW + timedelta(hours=3)
 
 
-def row(player="A One", event="e1", ev=0.10, tip=TIP, market="player_points", side="over", line=20.5, **kw):
+def row(player="A One", event="e1", ev=0.08, tip=TIP, market="player_points", side="over", line=20.5, **kw):
     r = {"event_id": event, "matchup": "Detroit Pistons @ Boston Celtics", "commence_time": tip.isoformat(),
          "market": market, "market_label": "Points", "player": player, "side": side, "line": line,
-         "bet": "x", "book": "fanduel", "price": 116, "fair_prob": 0.49, "ev": ev, "n_books": 9,
+         "bet": "x", "book": "fanduel", "price": 116, "fair_prob": 0.52, "ev": ev, "n_books": 9,
          "verify": False, "form_flag": False, "form": {"hits": 8, "games": 10, "rate": 0.8}, "bdl_player_id": 1}
     r.update(kw)
     return r
@@ -28,7 +28,7 @@ def panels_for(rows, fav=True):
 
 
 def test_select_excludes_top5_players_and_unfavorable():
-    rows = [row("A", "e1", 0.12), row("B", "e2", 0.11), row("C", "e3", 0.10)]
+    rows = [row("A", "e1", 0.09), row("B", "e2", 0.08), row("C", "e3", 0.07)]
     panels = panels_for(rows)
     panels[blind.panel_key(rows[2])] = panel(False)
     out = blind.select(rows, {"A"}, panels, NOW)
@@ -55,8 +55,8 @@ def test_select_requires_60_min_before_tip():
 
 
 def test_select_one_per_game_and_max_three():
-    rows = [row("A", "e1", 0.20), row("B", "e1", 0.19), row("C", "e2", 0.18), row("D", "e3", 0.17),
-            row("E", "e4", 0.16)]
+    rows = [row("A", "e1", 0.09), row("B", "e1", 0.08), row("C", "e2", 0.07), row("D", "e3", 0.06),
+            row("E", "e4", 0.05)]
     out = blind.select(rows, set(), panels_for(rows), NOW)
     assert [r["player"] for r in out] == ["A", "C", "D"]
 
@@ -67,6 +67,23 @@ def test_select_drops_ineligible_and_non_props():
     game = row("", "e3", market="h2h")
     rows = [thin, verify, game]
     assert blind.select(rows, set(), panels_for(rows), NOW) == []
+
+
+def test_select_uses_tonights_pick_filter():
+    """Blind plays take the same bets Tonight's Picks may: 50%+ to win and EV no higher than 10%.
+    Below-50% blind plays went 10-26, -14.0u (17 wins expected) through 2026-12-17."""
+    longshot = row("A", "e1", 0.06, fair_prob=0.49)
+    too_good = row("B", "e2", 0.11, fair_prob=0.56)
+    ok = row("C", "e3", 0.05, fair_prob=0.50)
+    rows = [longshot, too_good, ok]
+    assert [r["player"] for r in blind.select(rows, set(), panels_for(rows), NOW)] == ["C"]
+
+
+def test_select_ranks_likely_winners_first():
+    coin = row("A", "e1", 0.09, fair_prob=0.52)
+    likely = row("B", "e2", 0.03, fair_prob=0.58)
+    rows = [coin, likely]
+    assert [r["player"] for r in blind.select(rows, set(), panels_for(rows), NOW, n=1)] == ["B"]
 
 
 def test_zero_qualifying_returns_empty():

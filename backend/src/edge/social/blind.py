@@ -51,10 +51,12 @@ def _tip(r: dict) -> datetime:
 
 def select(rows: list[dict], top5_players: set[str], panels: dict[tuple, object], now: datetime,
            n: int = MAX_PLAYS) -> list[dict]:
-    """Best-edge props with a favorable matchup, not already in tonight's top 5, at least an hour
-    before the tip; one per game and per player. A row with no panel is never favorable."""
+    """Props Tonight's Picks could take (50%+ to win, EV no higher than 10%) with a favorable matchup,
+    not already in tonight's picks, at least an hour before the tip; one per game and per player,
+    55%+ bets first, then by edge. A row with no panel is never favorable. Below-50% blind plays
+    went 10-26, -14.0u through 2026-12-17 (17 wins expected), so they no longer qualify."""
     out = []
-    for r in nightly.eligible(rows):
+    for r in nightly.top5_eligible(rows):
         if not r["market"].startswith("player_") or r["player"] in top5_players:
             continue
         p = panels.get(panel_key(r))
@@ -63,7 +65,7 @@ def select(rows: list[dict], top5_players: set[str], panels: dict[tuple, object]
         if _tip(r) - now < MIN_BEFORE_TIP:
             continue
         out.append(r)
-    return nightly.one_per_game(out, n)
+    return nightly.one_per_game(out, n, key=nightly.likely_first)
 
 
 # ---- matchup context (DB) -------------------------------------------------------------------

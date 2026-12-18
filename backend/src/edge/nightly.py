@@ -61,7 +61,7 @@ def top5_eligible(rows: list[dict]) -> list[dict]:
     return [r for r in eligible(rows) if r["fair_prob"] >= FILL_FAIR_PROB and r["ev"] <= MAX_EV]
 
 
-def _likely_first(r: dict) -> tuple:
+def likely_first(r: dict) -> tuple:
     return (r["fair_prob"] >= MIN_FAIR_PROB, r["ev"])
 
 
@@ -81,7 +81,7 @@ def one_per_game(rows: list[dict], n: int, key=lambda r: r["ev"]) -> list[dict]:
 def top_picks(rows: list[dict], n: int = TOP_N) -> list[dict]:
     """Likely winners first, then the rest, each by best edge; one pick per game and per player, so
     the picks don't ride on one game."""
-    return one_per_game(rows, n, key=_likely_first)
+    return one_per_game(rows, n, key=likely_first)
 
 
 def _parlay_price(legs: list[dict]) -> dict:
@@ -97,7 +97,7 @@ def best_parlay(rows: list[dict], n: int = TOP_N) -> dict | None:
     chances multiply."""
     best = None
     for book in sorted({r["book"] for r in rows}):
-        legs = one_per_game([r for r in rows if r["book"] == book], n, key=_likely_first)
+        legs = one_per_game([r for r in rows if r["book"] == book], n, key=likely_first)
         if len(legs) < MIN_PARLAY_LEGS:
             continue
         cand = {"book": book, "legs": legs, **_parlay_price(legs)}
@@ -141,7 +141,7 @@ def waves(games: list[tuple[str, datetime]]) -> list[Wave]:
 def pick_per_game(rows: list[dict], event_ids: set[str], skip_players: set[str]) -> list[dict]:
     """The best Top 5-eligible prop in each of the given games, skipping already-picked players."""
     pool = [r for r in top5_eligible(rows) if r["event_id"] in event_ids and r["player"] not in skip_players]
-    return one_per_game(pool, n=len(event_ids), key=_likely_first)
+    return one_per_game(pool, n=len(event_ids), key=likely_first)
 
 
 def slate_date(now: datetime) -> date:
