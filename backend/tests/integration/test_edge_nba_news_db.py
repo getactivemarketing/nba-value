@@ -155,7 +155,7 @@ def test_rotation_top_eight_by_recent_minutes_and_latest_team(conn):
         _game(cur, 99, "ATL", 1, 40)           # traded: latest game is for MIA
         _game(cur, 99, "MIA", 5, 40)
     conn.commit()
-    rotations, team = nba_news.rotation(conn, {"ATL"})
+    rotations, team = nba_news.rotation(conn, {"ATL"}, datetime(2026, 12, 10, tzinfo=timezone.utc))
     assert rotations["ATL"] == {3, 4, 5, 6, 7, 8, 9, 10}
     assert 99 not in team and 99 not in rotations["ATL"]  # traded to MIA: not an ATL player any more
     assert team[5] == "ATL"
@@ -197,3 +197,44 @@ def test_admin_status_reports_news_feed(conn):
     store.set_state(conn, "nba:news_ok_at", NOW.isoformat(), NOW)
     st = views.status(conn, NOW)
     assert st["news_error"] == "RuntimeError: boom" and st["news_ok_at"] == NOW.isoformat()
+
+
+def test_rotation_ignores_players_without_recent_games(conn):
+    """Last season's backfill: a player who hasn't played in 45+ days is not in anyone's rotation."""
+    with conn.cursor() as cur:
+        for pid in range(1, 9):
+            _game(cur, pid, "ATL", 1, 20)
+        cur.execute("""INSERT INTO edge_player_games (bdl_player_id, bdl_game_id, season, game_date, team, opponent,
+                       is_home, minutes, pts, reb, ast, fg3m, stl, blk, tov)
+                       VALUES (77, 9, 2025, '2026-04-10', 'ATL', 'BOS', true, 40, 0,0,0,0,0,0,0)""")
+    conn.commit()
+    rotations, team = nba_news.rotation(conn, {"ATL"}, datetime(2026, 12, 10, tzinfo=timezone.utc))
+    assert 77 not in rotations["ATL"] and 77 not in team
+    assert rotations["ATL"] == set(range(1, 9))
+
+
+def test_status_column_holds_a_long_status(conn):
+    nba_news.store(conn, parsed("Out For Season (Personal)"), NOW)
+    assert nba_news.load(conn)[7]["status"] == "Out For Season (Personal)"
+
+
+def test_step_never_raises_even_before_the_poll(conn, monkeypatch):
+    import asyncio
+    from src.edge import nightly
+
+    def boom(*a, **k):
+        raise RuntimeError("db hiccup")
+    monkeypatch.setattr(nightly, "todays_games", boom)
+    assert asyncio.run(nba_news.nba_news_step(conn, FakeBdl(RAW), NOW)) == 0
+    assert "db hiccup" in store.get_state(conn)["news_error"]
+
+
+def test_nightly_flags_stale_news_while_games_remain(conn):
+    from src.edge import nightly
+    tip = datetime(2026, 12, 20, 0, 10, tzinfo=timezone.utc)
+    store.upsert_events(conn, [{"event_id": "g1", "sport": "basketball_nba", "home_team": "Boston Celtics",
+                                "away_team": "Detroit Pistons", "commence_time": tip}])
+    assert nightly.nightly(conn, NOW)["news_stale"] is True
+    store.set_state(conn, "nba:news_ok_at", NOW.isoformat(), NOW)
+    assert nightly.nightly(conn, NOW)["news_stale"] is False
+    assert nightly.nightly(conn, tip + timedelta(hours=1))["news_stale"] is False  # no games left tonight

@@ -8,7 +8,9 @@ not play and prices seen before news broke on their team. The pricing engine nev
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+
+from src.edge.players import ET
 
 log = logging.getLogger(__name__)
 
@@ -16,6 +18,8 @@ FAST_POLL = timedelta(minutes=5)
 SLOW_POLL = timedelta(minutes=60)
 FAST_FROM = timedelta(hours=4)       # fast polling starts this long before the slate's first tip
 FRESH_FOR = timedelta(minutes=20)    # picks need a successful poll this recent
+FAST_FROM_ET_HOUR = 10               # ...and from 10:00 ET on a slate day, when blind plays open
+STATUS_LEN = 40
 CLEARED = "cleared"
 SUSPECT_MIN = 10  # an empty poll when at least this many players were listed is a feed fault
 
@@ -41,14 +45,19 @@ def parse(raw: list[dict], team_abbr: dict[int, str]) -> dict[int, dict]:
         if p.get("id") is None or team is None or not r.get("status"):
             continue
         out[int(p["id"])] = {"team": team, "player_name": f"{p.get('first_name', '')} {p.get('last_name', '')}".strip(),
-                             "status": r["status"], "description": r.get("description"),
+                             "status": str(r["status"])[:STATUS_LEN], "description": r.get("description"),
                              "return_date": _date(r.get("return_date"))}
     return out
 
 
 def interval(now: datetime, tips: list[datetime]) -> timedelta:
-    """Poll every 5 min from 4 h before the slate's first tip through its last tip, hourly otherwise."""
-    if tips and min(tips) - FAST_FROM <= now <= max(tips):
+    """Poll every 5 min on a slate day from 10:00 ET (blind plays open) or 4 h before the first tip,
+    whichever is earlier, through the last tip; hourly otherwise."""
+    if not tips:
+        return SLOW_POLL
+    first = min(tips)
+    ten_et = datetime.combine(first.astimezone(ET).date(), time(FAST_FROM_ET_HOUR), tzinfo=ET)
+    if min(first - FAST_FROM, ten_et) <= now <= max(tips):
         return FAST_POLL
     return SLOW_POLL
 
@@ -116,13 +125,13 @@ def fresh(conn, now: datetime) -> bool:
 async def nba_news_step(conn, bdl, now: datetime) -> int:
     """Poll the injury list on its schedule. Never raises: errors land in news_error."""
     from src.edge import nightly, store as edge_store
-    state = edge_store.get_state(conn)
-    last = _parse_ts(state.get("nba:last_news_step"))
-    tips = [t for _, t in nightly.todays_games(conn, nightly.NBA, nightly.slate_date(now))]
-    if last is not None and now - last < interval(now, tips):
-        return 0
-    edge_store.set_state(conn, "nba:last_news_step", now.isoformat(), now)
     try:
+        state = edge_store.get_state(conn)
+        last = _parse_ts(state.get("nba:last_news_step"))
+        tips = [t for _, t in nightly.todays_games(conn, nightly.NBA, nightly.slate_date(now))]
+        if last is not None and now - last < interval(now, tips):
+            return 0
+        edge_store.set_state(conn, "nba:last_news_step", now.isoformat(), now)
         n = store(conn, parse(await bdl.player_injuries(), await bdl.teams()), now)
         edge_store.set_state(conn, "nba:news_ok_at", now.isoformat(), now)
         edge_store.set_state(conn, "news_error", "", now)
@@ -131,17 +140,22 @@ async def nba_news_step(conn, bdl, now: datetime) -> int:
         return n
     except Exception as e:  # noqa: BLE001 - news never blocks odds
         log.exception("nba news step failed")
-        conn.rollback()
-        edge_store.set_state(conn, "news_error", f"{type(e).__name__}: {e}"[:300], now)
+        try:
+            conn.rollback()
+            edge_store.set_state(conn, "news_error", f"{type(e).__name__}: {e}"[:300], now)
+        except Exception:  # noqa: BLE001 - the database itself is down; the tick carries on
+            log.exception("nba news: could not record news_error")
         return 0
 
 
 # ---- screening picks --------------------------------------------------------------------------
 
-BLOCKING = frozenset({"Out", "Doubtful", "Questionable", "Day-To-Day"})
+PLAYABLE = frozenset({CLEARED, "Probable", "Available"})  # any other status (Out, Doubtful, Questionable,
+                                                          # Day-To-Day, Suspension, new ones) blocks a pick
 SETTLE = timedelta(minutes=10)   # a price counts as post-news only if seen this long after the change
 ROTATION_SIZE = 8
 ROTATION_GAMES = 10
+ROTATION_RECENT = timedelta(days=45)  # games older than this (last season's backfill) don't count
 
 
 def _ts(v) -> datetime | None:
@@ -152,7 +166,7 @@ def _ts(v) -> datetime | None:
 
 def screen(rows: list[dict], news: dict[int, dict], rotations: dict[str, set[int]],
            player_team: dict[int, str]) -> list[dict]:
-    """Drop props on a player who may not play (Out/Doubtful/Questionable/Day-To-Day), and props whose
+    """Drop props on a player who may not play (any status but cleared/Probable/Available), and props whose
     price was last seen before news on his team settled: his own status change or a rotation
     teammate's, within SETTLE. Opponent news is out of scope (phase 1)."""
     latest: dict[str, datetime] = {}  # team -> latest status change among its rotation
@@ -164,7 +178,7 @@ def screen(rows: list[dict], news: dict[int, dict], rotations: dict[str, set[int
     for r in rows:
         pid = r.get("bdl_player_id")
         own = news.get(pid) if pid is not None else None
-        if own and own["status"] in BLOCKING:
+        if own and own["status"] not in PLAYABLE:
             continue
         team = player_team.get(pid) or (own or {}).get("team")
         changes = [t for t in (latest.get(team), own["changed_at"] if own else None) if t is not None]
@@ -175,21 +189,21 @@ def screen(rows: list[dict], news: dict[int, dict], rotations: dict[str, set[int
     return out
 
 
-def rotation(conn, teams: set[str]) -> tuple[dict[str, set[int]], dict[int, str]]:
+def rotation(conn, teams: set[str], now: datetime) -> tuple[dict[str, set[int]], dict[int, str]]:
     """(team -> its 8 players with the most average minutes over their last 10 games,
-    player -> team of his latest game) for the given teams, from edge_player_games."""
+    player -> team of his latest game) for the given teams, from edge_player_games in the last 45 days."""
     if not teams:
         return {}, {}
     with conn.cursor() as cur:
         cur.execute(
             """WITH g AS (SELECT bdl_player_id, team, minutes, game_date,
                                  row_number() OVER (PARTITION BY bdl_player_id ORDER BY game_date DESC) AS rn
-                          FROM edge_player_games),
+                          FROM edge_player_games WHERE game_date >= %s),
                     p AS (SELECT bdl_player_id, (array_agg(team ORDER BY game_date DESC))[1] AS team,
                                  avg(minutes) AS mpg
                           FROM g WHERE rn <= %s GROUP BY bdl_player_id)
                SELECT bdl_player_id, team, mpg FROM p WHERE team = ANY(%s)""",
-            (ROTATION_GAMES, sorted(teams)))
+            ((now - ROTATION_RECENT).date(), ROTATION_GAMES, sorted(teams)))
         rows = cur.fetchall()
     conn.rollback()
     player_team = {pid: team for pid, team, _ in rows}
@@ -204,5 +218,5 @@ def screen_conn(conn, rows: list[dict], now: datetime) -> list[dict]:
     """screen() with news, rotations and teams read from the database."""
     news = load(conn)
     teams = {n["team"] for n in news.values()}
-    rotations, player_team = rotation(conn, teams)
+    rotations, player_team = rotation(conn, teams, now)
     return screen(rows, news, rotations, player_team)

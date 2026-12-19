@@ -455,7 +455,7 @@ class EdgeNbaStatus(Base):
     bdl_player_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     team: Mapped[str] = mapped_column(String(4), nullable=False)
     player_name: Mapped[str | None] = mapped_column(String(120))
-    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     return_date: Mapped[date | None] = mapped_column(Date)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

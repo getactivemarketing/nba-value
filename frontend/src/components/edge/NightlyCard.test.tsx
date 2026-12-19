@@ -35,6 +35,16 @@ describe('NightlyCard', () => {
     expect(screen.getByText(/Day-To-Day: RJ Barrett/)).toBeTruthy();
   });
 
+  it('says picks are on hold while the injury report is unavailable', () => {
+    show({ ...base, news_stale: true });
+    expect(screen.getByText(/Picks on hold: the injury report is unavailable/)).toBeTruthy();
+  });
+
+  it('shows no hold notice when news is fresh', () => {
+    show({ ...base, news_stale: false });
+    expect(screen.queryByText(/Picks on hold/)).toBeNull();
+  });
+
   it('hides the injury report when there is no news', () => {
     show({ ...base, news: [] });
     expect(screen.queryByText('Injury report')).toBeNull();

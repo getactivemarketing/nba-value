@@ -364,6 +364,10 @@ def todays_news(conn, sport: SportConfig, day: date) -> list[dict]:
     return out
 
 
+def _games_left(conn, sport: SportConfig, day: date, now: datetime) -> bool:
+    return any(tip > now for _, tip in todays_games(conn, sport, day))
+
+
 def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> dict:
     """Tonight's card by wave (and when the next wave locks), recent cards, and two records: the per-game
     picks and the frozen Top 5 (rows locked before waves existed), each over all time."""
@@ -395,4 +399,5 @@ def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> di
             "tonight": tonight, "history": [c for c in cards if c is not tonight],
             "record": _record(_cards([r for r in past if r["wave"] is not None])),
             "legacy_record": legacy_record,
-            "news": todays_news(conn, sport, today) if sport.slug == "nba" else []}
+            "news": todays_news(conn, sport, today) if sport.slug == "nba" else [],
+            "news_stale": sport.slug == "nba" and _games_left(conn, sport, today, now) and not nba_news.fresh(conn, now)}

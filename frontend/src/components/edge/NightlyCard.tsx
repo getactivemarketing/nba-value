@@ -137,6 +137,11 @@ export function NightlyCard({ data }: { data: NightlyResponse }) {
         behind the price, no cold picks, no player who may sit, no price seen before news on his team.
       </p>
       {hasTonight && tonight && <div className="mt-3"><CardBody card={tonight} /></div>}
+      {data.news_stale && (
+        <div className="mt-3 text-xs font-mono text-[#fbbf24]">
+          Picks on hold: the injury report is unavailable. Picks only go out once it is back.
+        </div>
+      )}
       {(data.news ?? []).length > 0 && <InjuryReport news={data.news ?? []} />}
       {next_lock_at && (
         <div className="mt-3 text-xs font-mono text-[#94a3b8]">Next picks lock at {fmtTime(next_lock_at)}</div>

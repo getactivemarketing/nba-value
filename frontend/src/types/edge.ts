@@ -75,6 +75,7 @@ export interface NightlyResponse {
   tonight: NightlyCard | null; history: NightlyCard[];
   record: NightlyRecord; legacy_record: NightlyRecord & { first: string | null; last: string | null };
   news?: NightlyNews[];
+  news_stale?: boolean;
 }
 
 export interface BlindPanel {

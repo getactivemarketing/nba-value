@@ -20,6 +20,10 @@ def test_parse_skips_unknown_team():
     assert nba_news.parse([raw(team_id=99)], {1: "ATL"}) == {}
 
 
+def test_parse_truncates_long_status():
+    assert nba_news.parse([raw(status="X" * 60)], {1: "ATL"})[7]["status"] == "X" * 40
+
+
 def test_parse_tolerates_missing_return_date():
     assert nba_news.parse([raw(ret=None)], {1: "ATL"})[7]["return_date"] is None
 
@@ -31,10 +35,16 @@ def test_poll_interval_fast_on_game_window():
 
 
 def test_poll_interval_slow_off_window():
-    tips = [NOW + timedelta(hours=6)]
-    assert nba_news.interval(NOW, tips) == timedelta(minutes=60)       # more than 4 h before
-    assert nba_news.interval(NOW + timedelta(hours=7), tips) == timedelta(minutes=60)  # after last tip
+    tips = [datetime(2026, 12, 20, 0, 10, tzinfo=timezone.utc)]        # 7:10 pm ET on 12-19
+    assert nba_news.interval(datetime(2026, 12, 19, 14, 59, tzinfo=timezone.utc), tips) == timedelta(minutes=60)  # 9:59 ET
+    assert nba_news.interval(tips[0] + timedelta(minutes=1), tips) == timedelta(minutes=60)  # after last tip
     assert nba_news.interval(NOW, []) == timedelta(minutes=60)          # no games
+
+
+def test_poll_interval_fast_from_10_et_on_a_slate_day():
+    """Blind plays open at 10:00 ET and need fresh news: poll fast from then, not only 4 h before tip."""
+    tips = [datetime(2026, 12, 20, 0, 10, tzinfo=timezone.utc)]        # 7:10 pm ET on 12-19
+    assert nba_news.interval(datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc), tips) == timedelta(minutes=5)  # 10:00 ET
 
 
 # ---- screen ---------------------------------------------------------------------------------
@@ -53,9 +63,10 @@ def news(pid, status, changed=T - timedelta(hours=5), team=None):
 
 
 def test_screen_drops_blocking_statuses():
-    for st in ("Out", "Doubtful", "Questionable", "Day-To-Day"):
+    for st in ("Out", "Doubtful", "Questionable", "Day-To-Day", "Out For Season", "Suspension", "Something New"):
         assert nba_news.screen([prop(1)], news(1, st), ROT, TEAM) == [], st
-    assert nba_news.screen([prop(1)], news(1, nba_news.CLEARED), ROT, TEAM) == [prop(1)]
+    for st in (nba_news.CLEARED, "Probable", "Available"):
+        assert nba_news.screen([prop(1)], news(1, st), ROT, TEAM) == [prop(1)], st
 
 
 def test_screen_drops_price_seen_before_teammate_news():
