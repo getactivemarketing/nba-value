@@ -2,10 +2,12 @@
 """Tonight's picks: one pick per NBA game, locked per tip wave, plus a parlay at one book, graded like
 every other pick.
 
-Games tipping within an hour of a wave's first tip form a wave; the wave locks an hour before that
-first tip, so every pick locks 60-120 minutes before its own game. Each game gets its best qualifying
-prop. If the worker was down at lock time, the wave locks late and games inside 30 minutes of tip get
-no pick. Each locked wave is recorded in edge_nightly_waves, so a game with no pick never re-forms a wave.
+Games tipping within an hour of a wave's first tip form a wave; the wave locks 30 minutes before that
+first tip (after official injury statuses), so every pick locks 30-90 minutes before its own game. Each
+game gets its best qualifying prop that survives the injury-news screen (nba_news.screen: no player who
+may not play, no price seen before news on his team settled). If the news feed is stale the wave waits,
+and locks with no picks 5 minutes before its first tip. If the worker was down at lock time, the wave
+locks late and games inside 15 minutes of tip get no pick. Each locked wave is recorded in edge_nightly_waves, so a game with no pick never re-forms a wave.
 
 Picks come from the same board rows (views.ev_rows). A pick qualifies when 5+ books set its fair
 price, it isn't marked "verify", recent form isn't cold, the model gives it 50%+ to win and its edge
@@ -25,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from psycopg2.extras import RealDictCursor
 
 from src.config import settings
-from src.edge import views
+from src.edge import nba_news, views
 from src.edge.config import NBA, SportConfig
 from src.edge.engine import american_to_decimal, prob_to_american
 from src.edge.grading import profit_units
@@ -34,9 +36,10 @@ from src.edge.social import ledger as social_ledger
 
 log = logging.getLogger(__name__)
 
-LOCK_BEFORE_FIRST_TIP = timedelta(minutes=60)
+LOCK_BEFORE_FIRST_TIP = timedelta(minutes=30)
 WAVE_SPAN = timedelta(minutes=60)           # games tipping within this of a wave's first tip join it
-LATE_LOCK_MIN_LEAD = timedelta(minutes=30)  # a late wave still locks only if this far from its first tip
+LATE_LOCK_MIN_LEAD = timedelta(minutes=15)  # a late wave still locks only if this far from its first tip
+NEWS_HOLD_UNTIL = timedelta(minutes=5)      # stale news: hold a due wave until this close to its first tip
 MIN_BOOKS = 5
 MIN_FAIR_PROB = 0.55   # likely winners: ranked first
 FILL_FAIR_PROB = 0.50  # fill the open spots from here
@@ -201,8 +204,10 @@ def _insert_leg(cur, sport, day, kind, rank, wave, now, r) -> None:
 
 
 def maybe_lock(conn, now: datetime, sport: SportConfig = NBA) -> int:
-    """Lock each tip wave's picks (one per game) from an hour before the wave's first tip. A wave the
-    worker reaches late locks only the games still 30+ minutes from tip. A wave whose time has come is
+    """Lock each tip wave's picks (one per game) from 30 minutes before the wave's first tip, from board
+    rows that pass the injury-news screen. While news is stale a due wave waits; within 5 minutes of its
+    first tip it locks with no picks. A wave the worker reaches late locks only the games still 15+
+    minutes from tip. A wave whose time has come is
     locked even with no picks, so its games are never retried. Today's blind-play players and players
     already picked tonight are left out. Returns legs written."""
     day = slate_date(now)
@@ -218,12 +223,19 @@ def maybe_lock(conn, now: datetime, sport: SportConfig = NBA) -> int:
     locked = locked_event_ids(conn, sport.slug, day)
     games = [g for g in todays_games(conn, sport, day) if g[0] not in locked]
     due = [w for w in waves(games) if w.lock_at <= now]
+    news_ok = nba_news.fresh(conn, now)
+    if not news_ok:
+        held = [w for w in due if w.first_tip - now > NEWS_HOLD_UNTIL]
+        if held:
+            log.warning("nightly %s %s: %d wave(s) held, injury news stale", sport.slug, day, len(held))
+        due = [w for w in due if w.first_tip - now <= NEWS_HOLD_UNTIL]
     if not due:
         return 0
     tips = dict(games)
     lo, hi = _day_bounds(day)
     rows = [r for r in views.ev_rows(conn, now, sport=sport)
-            if lo <= datetime.fromisoformat(r["commence_time"]) < hi]
+            if lo <= datetime.fromisoformat(r["commence_time"]) < hi] if news_ok else []
+    rows = nba_news.screen_conn(conn, rows, now)
     blind = _blind_players(conn, sport, day)
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM edge_nightly_waves WHERE sport = %s AND slate_date = %s",

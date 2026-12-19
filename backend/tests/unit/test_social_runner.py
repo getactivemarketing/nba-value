@@ -69,6 +69,7 @@ class World:
     def __init__(self):
         self.live_rows, self.gate, self.legs, self.blind_plays = [], "pass", [], []
         self.wave_legs, self.unlocked = {}, set()
+        self.news_blocked: set[str] = set()
         self.final_events, self.receipts, self.cheatsheet = [], [], []
         self.recorded = []
         self.second = None  # None: the second source agrees with the event's score
@@ -107,6 +108,8 @@ def world(monkeypatch):
     monkeypatch.setattr(ledger, "unknown_submissions", lambda conn, now, limit=5: [])
     monkeypatch.setattr(ledger, "note_submission", lambda conn, claim, sid, media_url=None: None)
     monkeypatch.setattr(runner, "_live_rows", lambda conn, sport, now: w.live_rows)
+    monkeypatch.setattr(runner, "_news_screen",
+                        lambda conn, sport, rows, now: [r for r in rows if r["player"] not in w.news_blocked])
     monkeypatch.setattr(runner, "_gate", lambda conn, sport: w.gate)
     monkeypatch.setattr(runner, "_top_legs", lambda conn, sport, day: w.legs)
     monkeypatch.setattr(runner, "_wave_legs", lambda conn, sport, day: w.wave_legs)
@@ -733,6 +736,15 @@ async def test_blind_skips_likely_picks_of_unlocked_games(world, monkeypatch, sp
     assert seen == [excluded]
     if sport == "nba":
         assert asked == [({"e1"}, set())]
+
+
+async def test_blind_never_selects_a_player_the_news_screen_drops(world, monkeypatch):
+    seen = []
+    monkeypatch.setattr(blind, "select", lambda rows, top5, panels, now: seen.append([r["player"] for r in rows]) or [])
+    world.live_rows = [_live(fair_prob=0.6)]
+    world.news_blocked = {"A One"}
+    await step(NOV16_11ET, FakePoster())
+    assert seen == [[]]
 
 
 async def test_blind_ignores_likely_picks_of_locked_games(world, monkeypatch):

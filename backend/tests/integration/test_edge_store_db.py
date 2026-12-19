@@ -1293,9 +1293,10 @@ def _row(eid, tip, player=None, book="betmgm", ev=0.08):
             "n_books": 8, "verify": False, "form": {"hits": 6, "games": 10, "rate": 0.6}, "form_flag": False, "bdl_player_id": 1}
 
 
-def _board(monkeypatch, rows):
-    from src.edge import views
+def _board(monkeypatch, rows, news_fresh=True):
+    from src.edge import nba_news, views
     monkeypatch.setattr(views, "ev_rows", lambda conn_, now, sport=None: list(rows))
+    monkeypatch.setattr(nba_news, "fresh", lambda conn_, now: news_fresh)
 
 
 def _legs(conn, kind="top"):
@@ -1304,23 +1305,23 @@ def _legs(conn, kind="top"):
         return cur.fetchall()
 
 
-def test_each_wave_locks_an_hour_before_its_first_tip(conn, monkeypatch):
+def test_each_wave_locks_30_minutes_before_its_first_tip(conn, monkeypatch):
     from src.edge import nightly
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=30), "c": TIP0 + timedelta(minutes=110)}
     _games(conn, tips)
     _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=61)) == 0
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=31)) == 0
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 2
     assert _legs(conn) == [("a", 0, 0), ("b", 0, 1)]
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=49)) == 0
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=50)) == 1
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=79)) == 0
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=80)) == 1
     assert _legs(conn) == [("a", 0, 0), ("b", 0, 1), ("c", 1, 2)]
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=55)) == 0
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=85)) == 0
     with conn.cursor() as cur:
         cur.execute("SELECT wave, picks, event_ids FROM edge_nightly_waves ORDER BY wave")
         assert cur.fetchall() == [(0, 2, ["a", "b"]), (1, 1, ["c"])]
     # the card still reads from the locked legs
-    assert [l["player"] for l in nightly.nightly(conn, TIP0 + timedelta(minutes=55))["tonight"]["top"]] == \
+    assert [l["player"] for l in nightly.nightly(conn, TIP0 + timedelta(minutes=85))["tonight"]["top"]] == \
         ["Pa", "Pb", "Pc"]
 
 
@@ -1329,7 +1330,7 @@ def test_a_game_with_no_qualifying_bet_is_not_retried(conn, monkeypatch):
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=10)}
     _games(conn, tips)
     _board(monkeypatch, [_row("a", TIP0)])
-    at = TIP0 - timedelta(minutes=60)
+    at = TIP0 - timedelta(minutes=30)
     assert nightly.maybe_lock(conn, at) == 1
     _board(monkeypatch, [_row("a", TIP0), _row("b", tips["b"])])
     assert nightly.maybe_lock(conn, at + timedelta(minutes=5)) == 0
@@ -1341,7 +1342,7 @@ def test_locked_games_never_join_a_new_wave(conn, monkeypatch):
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=10)}
     _games(conn, tips)
     _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
-    at = TIP0 - timedelta(minutes=60)
+    at = TIP0 - timedelta(minutes=30)
     assert nightly.maybe_lock(conn, at) == 2
     _games(conn, {"b": TIP0 + timedelta(hours=3)})  # the tip moves
     _board(monkeypatch, [_row("a", TIP0), _row("b", TIP0 + timedelta(hours=3))])
@@ -1352,16 +1353,16 @@ def test_locked_games_never_join_a_new_wave(conn, monkeypatch):
     assert nightly.locked_event_ids(conn, "nba", date(2026, 11, 11)) == {"a", "b"}
 
 
-def test_late_lock_skips_games_inside_30_minutes(conn, monkeypatch):
+def test_late_lock_skips_games_inside_15_minutes(conn, monkeypatch):
     from src.edge import nightly
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=5), "c": TIP0 + timedelta(minutes=110)}
     _games(conn, tips)
     _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=20)) == 0  # wave 0 locks late: all inside 30 min
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=5)) == 0  # wave 0 locks late: all inside 15 min
     with conn.cursor() as cur:
         cur.execute("SELECT wave, picks, event_ids FROM edge_nightly_waves")
         assert cur.fetchall() == [(0, 0, ["a", "b"])]
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=50)) == 1  # wave 1 locks on time
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(minutes=80)) == 1  # wave 1 locks on time
     assert _legs(conn) == [("c", 1, 0)]
 
 
@@ -1370,8 +1371,47 @@ def test_late_lock_keeps_games_with_enough_lead(conn, monkeypatch):
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=45)}
     _games(conn, tips)
     _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=25)) == 1  # a: 25 min out, b: 70 min out
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=10)) == 1  # a: 10 min out, b: 55 min out
     assert _legs(conn) == [("b", 0, 0)]
+
+
+def test_waves_hold_while_news_is_stale_then_lock_empty(conn, monkeypatch):
+    """No fresh injury news: never lock unscreened picks. Hold until 5 min before the first tip,
+    then lock the wave with no picks so its games are never retried."""
+    from src.edge import nightly
+    _games(conn, {"a": TIP0})
+    _board(monkeypatch, [_row("a", TIP0)], news_fresh=False)
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM edge_nightly_waves")
+        assert cur.fetchone()[0] == 0
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=4)) == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT wave, picks FROM edge_nightly_waves")
+        assert cur.fetchall() == [(0, 0)]
+
+
+def test_stale_news_then_fresh_before_tip_locks_normally(conn, monkeypatch):
+    from src.edge import nightly
+    _games(conn, {"a": TIP0})
+    _board(monkeypatch, [_row("a", TIP0)], news_fresh=False)
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 0
+    _board(monkeypatch, [_row("a", TIP0)], news_fresh=True)
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=20)) == 1  # late, but 20 min out: kept
+
+
+def test_lock_skips_a_questionable_player_for_the_next_best(conn, monkeypatch):
+    from src.edge import nba_news, nightly
+    _games(conn, {"a": TIP0})
+    q = dict(_row("a", TIP0, player="Q", ev=0.09), bdl_player_id=7)
+    ok = dict(_row("a", TIP0, player="OK", ev=0.05), bdl_player_id=8)
+    _board(monkeypatch, [q, ok])
+    nba_news.store(conn, {7: {"team": "BOS", "player_name": "Q", "status": "Questionable", "description": None,
+                              "return_date": None}}, TIP0 - timedelta(hours=6))
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT player FROM edge_nightly_legs")
+        assert cur.fetchall() == [("OK",)]
 
 
 def test_parlay_comes_from_the_first_wave_that_can_fill_it(conn, monkeypatch):
@@ -1380,11 +1420,11 @@ def test_parlay_comes_from_the_first_wave_that_can_fill_it(conn, monkeypatch):
     tips.update({f"c{i}": TIP0 + timedelta(hours=2, minutes=i) for i in range(3)})
     _games(conn, tips)
     _board(monkeypatch, [_row(k, t) for k, t in tips.items()])
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2  # 2 games: no parlay
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 2  # 2 games: no parlay
     assert _legs(conn, "parlay") == []
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(hours=1)) == 6  # 3 top + 3 parlay legs
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(hours=1, minutes=30)) == 6  # 3 top + 3 parlay legs
     assert [w for _, w, _ in _legs(conn, "parlay")] == [1, 1, 1]
-    assert nightly.maybe_lock(conn, TIP0 + timedelta(hours=1, minutes=5)) == 0
+    assert nightly.maybe_lock(conn, TIP0 + timedelta(hours=1, minutes=35)) == 0
 
 
 @pytest.mark.parametrize("social_on, dry_run, excluded", [(True, False, True), (True, True, False),
@@ -1402,6 +1442,8 @@ def test_nightly_lock_leaves_out_todays_blind_play_players(conn, monkeypatch, so
     store.upsert_events(conn, [{"event_id": f"g{i}", "sport": "basketball_nba", "home_team": "Boston Celtics",
                                 "away_team": "Detroit Pistons", "commence_time": tip + timedelta(hours=i)}
                                for i in range(3)])
+    from src.edge import nba_news
+    monkeypatch.setattr(nba_news, "fresh", lambda conn_, now: True)
     monkeypatch.setattr(views, "ev_rows", lambda conn_, now, sport=None: [
         {"event_id": f"g{i}", "matchup": "Detroit Pistons @ Boston Celtics",
          "commence_time": (tip + timedelta(hours=i)).isoformat(), "market": "player_points",
@@ -1416,7 +1458,7 @@ def test_nightly_lock_leaves_out_todays_blind_play_players(conn, monkeypatch, so
                            VALUES ('nba',%s,%s,'g0','player_points','Points',%s,'over',20.5,'fanduel',110,0.5,0.05,
                                    8,%s,%s)""", (n, day, player, tip, tip - timedelta(hours=5)))
     conn.commit()
-    for at in (tip - timedelta(minutes=59), tip, tip + timedelta(hours=1)):  # one wave per game
+    for at in (tip - timedelta(minutes=30), tip + timedelta(minutes=30), tip + timedelta(minutes=90)):  # one wave per game
         nightly.maybe_lock(conn, at)
     top = [l["player"] for l in nightly.nightly(conn, tip + timedelta(hours=1))["tonight"]["top"]]
     assert top == (["P1", "P2"] if excluded else ["P0", "P1", "P2"])
@@ -1610,7 +1652,7 @@ def test_nightly_api_groups_waves_and_keeps_the_top5_record(conn, monkeypatch):
     tips = {"a": TIP0, "b": TIP0 + timedelta(minutes=30), "c": TIP0 + timedelta(minutes=110)}
     _games(conn, tips)
     _board(monkeypatch, [_row(e, t) for e, t in tips.items()])
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2  # wave 0: a, b
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 2  # wave 0: a, b
     with conn.cursor() as cur:
         _graded_opp(cur, "a", "Pa", "win")   # new picks get results through the join to edge_opportunities
         _graded_opp(cur, "b", "Pb", "loss")
@@ -1620,15 +1662,15 @@ def test_nightly_api_groups_waves_and_keeps_the_top5_record(conn, monkeypatch):
             _graded_opp(cur, f"old{i}", player, res)
     conn.commit()
 
-    out = nightly.nightly(conn, TIP0 - timedelta(minutes=55))
+    out = nightly.nightly(conn, TIP0 - timedelta(minutes=25))
     t = out["tonight"]
     assert [(w["wave"], [l["player"] for l in w["legs"]]) for w in t["waves"]] == [(0, ["Pa", "Pb"])]
-    assert t["waves"][0]["locks_at"] == (TIP0 - timedelta(minutes=60)).isoformat()
-    assert t["waves"][0]["locked_at"] == (TIP0 - timedelta(minutes=60)).isoformat()
+    assert t["waves"][0]["locks_at"] == (TIP0 - timedelta(minutes=30)).isoformat()
+    assert t["waves"][0]["locked_at"] == (TIP0 - timedelta(minutes=30)).isoformat()
     assert [l["result"] for l in t["top"]] == ["win", "loss"] and t["top"][0]["profit_units"] == 1.0
     assert t["legacy"] is False
-    assert out["next_lock_at"] == out["locks_at"] == (TIP0 + timedelta(minutes=50)).isoformat()
-    assert nightly.nightly(conn, TIP0 + timedelta(minutes=51))["next_lock_at"] is None  # c's lock has passed
+    assert out["next_lock_at"] == out["locks_at"] == (TIP0 + timedelta(minutes=80)).isoformat()
+    assert nightly.nightly(conn, TIP0 + timedelta(minutes=81))["next_lock_at"] is None  # c's lock has passed
     # Tonight is left out of the records until the slate is over.
     later = nightly.nightly(conn, TIP0 + timedelta(days=1))
     assert later["record"]["top"] == {"n": 2, "wins": 1, "losses": 1, "units": 0.0}
@@ -1663,8 +1705,8 @@ def test_nightly_mixed_slate_groups_wave_rows_and_keeps_legacy_only_in_top(conn,
         cur.execute("""INSERT INTO edge_nightly_waves (sport, slate_date, wave, first_tip, locked_at, event_ids, picks)
                        VALUES ('nba', %s, 0, %s, %s, '["z"]', 0)""", (date(2026, 11, 11), TIP0, TIP0))
     conn.commit()
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 2
-    t = nightly.nightly(conn, TIP0 - timedelta(minutes=55))["tonight"]
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 2
+    t = nightly.nightly(conn, TIP0 - timedelta(minutes=25))["tonight"]
     assert t["legacy"] is True
     assert [l["player"] for l in t["top"]] == ["L1", "L2", "Pa", "Pb"]
     assert [w["wave"] for w in t["waves"]] == [0, 1]
@@ -1684,14 +1726,14 @@ def test_a_slate_already_locked_as_a_legacy_top_5_starts_per_game_picks_the_next
                        20.5, 'Old Over 20.5 Points', 'fanduel', 100, 0.55, 0.08, 8)""",
                     (date(2026, 11, 11), TIP0 - timedelta(hours=3), TIP0))
     conn.commit()
-    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=60)) == 0
+    assert nightly.maybe_lock(conn, TIP0 - timedelta(minutes=30)) == 0
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM edge_nightly_waves")
         assert cur.fetchone()[0] == 0
     day2 = timedelta(days=1)  # no legacy legs tomorrow: locks normally
     _games(conn, {"c": TIP0 + day2})
     _board(monkeypatch, [_row("c", TIP0 + day2)])
-    assert nightly.maybe_lock(conn, TIP0 + day2 - timedelta(minutes=60)) == 1
+    assert nightly.maybe_lock(conn, TIP0 + day2 - timedelta(minutes=30)) == 1
     with conn.cursor() as cur:
         cur.execute("SELECT slate_date, wave FROM edge_nightly_waves")
         assert cur.fetchall() == [(date(2026, 11, 12), 0)]

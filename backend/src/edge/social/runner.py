@@ -22,7 +22,7 @@ import httpx
 from psycopg2.extras import RealDictCursor
 
 from src.config import settings
-from src.edge import nfl_players, nightly, players, store, views
+from src.edge import nba_news, nfl_players, nightly, players, store, views
 from src.edge.config import SPORTS
 from src.edge.grading import profit_units
 from src.edge.players import ET, et_date
@@ -109,6 +109,15 @@ def _matchup_teams(r: dict) -> tuple[str | None, str | None]:
 
 def _live_rows(conn, sport: str, now: datetime) -> list[dict]:
     return views.ev_rows(conn, now, sport=SPORTS[sport])
+
+
+def _news_screen(conn, sport: str, rows: list[dict], now: datetime) -> list[dict]:
+    """NBA blind candidates pass the same injury-news screen as Tonight's Picks; with stale news, none do."""
+    if sport != "nba":
+        return rows
+    if not nba_news.fresh(conn, now):
+        return []
+    return nba_news.screen_conn(conn, rows, now)
 
 
 def _gate(conn, sport: str) -> str | None:
@@ -605,12 +614,13 @@ class _Pass:
         tips: dict[date, dict] = {}
         if await self.post_recorded(sport, current, tips) or self.stopped():
             return
+        cands = _news_screen(self.conn, sport, rows, self.now)
         top5 = {l["player"] for l in _top_legs(self.conn, sport, self.today)}
         if sport in VALUE_SPORTS:  # games not locked yet: each one's likely pick (NFL has no value post)
             unlocked = _unlocked_event_ids(self.conn, sport, self.today)
-            top5 |= {r["player"] for r in nightly.pick_per_game(rows, unlocked, set())}
-        panels = blind.build_panels(self.conn, sport, rows, self.now)
-        for pick in blind.select(rows, top5, panels, self.now):
+            top5 |= {r["player"] for r in nightly.pick_per_game(cands, unlocked, set())}
+        panels = blind.build_panels(self.conn, sport, cands, self.now)
+        for pick in blind.select(cands, top5, panels, self.now):
             if blind.record(self.conn, sport, [pick], panels, self.now):  # [] = refused (slate limits)
                 await self.post_recorded(sport, current, tips)
                 return

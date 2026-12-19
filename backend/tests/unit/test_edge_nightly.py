@@ -106,7 +106,7 @@ def test_waves_group_games_tipping_within_an_hour_of_the_first():
              ("f", _t(22, 11))]
     w = nightly.waves(games)
     assert [x.event_ids for x in w] == [("a", "b"), ("c", "d"), ("e", "f")]
-    assert w[0].lock_at == _t(18, 10) and w[2].first_tip == _t(21, 48)
+    assert w[0].lock_at == _t(18, 40) and w[2].first_tip == _t(21, 48)  # 30 min before the first tip
 
 
 def test_a_game_exactly_an_hour_later_starts_the_next_wave():
