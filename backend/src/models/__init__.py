@@ -37,7 +37,7 @@ from src.models.nfl_shadow_prediction import NFLShadowPrediction
 from src.models.nfl_prediction_snapshot import NFLPredictionSnapshot
 
 # TruLine Edge
-from src.models.edge import (EdgeApiCall, EdgeBlindPlay, EdgeBtPick, EdgeBtSnapshot, EdgeEmailSignup, EdgeEvent, EdgeNbaStatus, EdgeNflGame, EdgeNightlyLeg, EdgeNightlyWave,
+from src.models.edge import (EdgeApiCall, EdgeBlindPlay, EdgeBtPick, EdgeBtSnapshot, EdgeEmailSignup, EdgeEvent, EdgeNbaLineup, EdgeNbaStatus, EdgeNflGame, EdgeNightlyLeg, EdgeNightlyWave,
                              EdgeNflInjury, EdgeNflPlayer, EdgeNflPlayerGame, EdgeNflPlayerWeek,
                              EdgeNflSnap, EdgeNflTeamWeek, EdgeOpportunity, EdgePlayer,
                              EdgePlayerGame, EdgeQuote, EdgeQuoteHistory, EdgeRecheck, EdgeSocialPost, EdgeTagStatus, EdgeWorkerState)
@@ -103,4 +103,5 @@ __all__ = [
     "EdgeEmailSignup",
     "EdgeSocialPost",
     "EdgeNbaStatus",
+    "EdgeNbaLineup",
 ]

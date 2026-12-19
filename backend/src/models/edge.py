@@ -460,3 +460,19 @@ class EdgeNbaStatus(Base):
     return_date: Mapped[date | None] = mapped_column(Date)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class EdgeNbaLineup(Base):
+    """Who started / sat per NBA game, from ESPN box scores (news layer phase 2 data)."""
+    __tablename__ = "edge_nba_lineups"
+    __table_args__ = (Index("ix_edge_nba_lineups_team_date", "team", "game_date"),)
+    espn_game_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    player_norm: Mapped[str] = mapped_column(String(80), primary_key=True)
+    game_date: Mapped[date] = mapped_column(Date, nullable=False)
+    team: Mapped[str] = mapped_column(String(4), nullable=False)
+    player_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    bdl_player_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    starter: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    dnp: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(80))
+    minutes: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
