@@ -35,3 +35,62 @@ def test_poll_interval_slow_off_window():
     assert nba_news.interval(NOW, tips) == timedelta(minutes=60)       # more than 4 h before
     assert nba_news.interval(NOW + timedelta(hours=7), tips) == timedelta(minutes=60)  # after last tip
     assert nba_news.interval(NOW, []) == timedelta(minutes=60)          # no games
+
+
+# ---- screen ---------------------------------------------------------------------------------
+
+T = datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc)
+ROT = {"ATL": {1, 2, 3, 4, 5, 6, 7, 8}, "BOS": {21, 22}}
+TEAM = {**{i: "ATL" for i in range(1, 10)}, 21: "BOS", 22: "BOS"}
+
+
+def prop(pid=1, observed=T):
+    return {"player": f"P{pid}", "bdl_player_id": pid, "observed_at": observed, "event_id": "e1"}
+
+
+def news(pid, status, changed=T - timedelta(hours=5), team=None):
+    return {pid: {"team": team or TEAM.get(pid, "ATL"), "status": status, "changed_at": changed}}
+
+
+def test_screen_drops_blocking_statuses():
+    for st in ("Out", "Doubtful", "Questionable", "Day-To-Day"):
+        assert nba_news.screen([prop(1)], news(1, st), ROT, TEAM) == [], st
+    assert nba_news.screen([prop(1)], news(1, nba_news.CLEARED), ROT, TEAM) == [prop(1)]
+
+
+def test_screen_drops_price_seen_before_teammate_news():
+    n = news(2, "Out", changed=T)
+    assert nba_news.screen([prop(1, observed=T - timedelta(minutes=5))], n, ROT, TEAM) == []
+    # books need time to react: a poll 5 min after the news is still too early, 10 min is enough
+    assert nba_news.screen([prop(1, observed=T + timedelta(minutes=5))], n, ROT, TEAM) == []
+    assert nba_news.screen([prop(1, observed=T + timedelta(minutes=10))], n, ROT, TEAM) == [prop(1, T + timedelta(minutes=10))]
+
+
+def test_screen_drops_price_seen_before_own_status_cleared():
+    """He was Questionable and was just cleared: the price we saw predates that news."""
+    n = news(1, nba_news.CLEARED, changed=T)
+    assert nba_news.screen([prop(1, observed=T - timedelta(minutes=1))], n, ROT, TEAM) == []
+
+
+def test_screen_ignores_non_rotation_teammate():
+    assert nba_news.screen([prop(1, observed=T - timedelta(minutes=5))], news(9, "Out", changed=T), ROT, TEAM) \
+        == [prop(1, T - timedelta(minutes=5))]
+
+
+def test_screen_ignores_other_team_news():
+    assert nba_news.screen([prop(1, observed=T - timedelta(minutes=5))], news(21, "Out", changed=T), ROT, TEAM) \
+        == [prop(1, T - timedelta(minutes=5))]
+
+
+def test_screen_accepts_iso_observed_at():
+    r = prop(1, observed=(T - timedelta(minutes=5)).isoformat())
+    assert nba_news.screen([r], news(2, "Out", changed=T), ROT, TEAM) == []
+
+
+def test_screen_player_without_news_kept():
+    assert nba_news.screen([prop(1)], {}, ROT, TEAM) == [prop(1)]
+
+
+def test_screen_unknown_team_uses_news_team():
+    """Player not in player_team (no box score yet): his own status still blocks him."""
+    assert nba_news.screen([prop(50)], news(50, "Out", team="ATL"), ROT, TEAM) == []

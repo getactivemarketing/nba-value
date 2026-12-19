@@ -134,3 +134,75 @@ async def nba_news_step(conn, bdl, now: datetime) -> int:
         conn.rollback()
         edge_store.set_state(conn, "news_error", f"{type(e).__name__}: {e}"[:300], now)
         return 0
+
+
+# ---- screening picks --------------------------------------------------------------------------
+
+BLOCKING = frozenset({"Out", "Doubtful", "Questionable", "Day-To-Day"})
+SETTLE = timedelta(minutes=10)   # a price counts as post-news only if seen this long after the change
+ROTATION_SIZE = 8
+ROTATION_GAMES = 10
+
+
+def _ts(v) -> datetime | None:
+    if isinstance(v, datetime):
+        return v
+    return _parse_ts(v) if isinstance(v, str) else None
+
+
+def screen(rows: list[dict], news: dict[int, dict], rotations: dict[str, set[int]],
+           player_team: dict[int, str]) -> list[dict]:
+    """Drop props on a player who may not play (Out/Doubtful/Questionable/Day-To-Day), and props whose
+    price was last seen before news on his team settled: his own status change or a rotation
+    teammate's, within SETTLE. Opponent news is out of scope (phase 1)."""
+    latest: dict[str, datetime] = {}  # team -> latest status change among its rotation
+    for pid, n in news.items():
+        if pid in rotations.get(n["team"], ()):
+            t = latest.get(n["team"])
+            latest[n["team"]] = n["changed_at"] if t is None or n["changed_at"] > t else t
+    out = []
+    for r in rows:
+        pid = r.get("bdl_player_id")
+        own = news.get(pid) if pid is not None else None
+        if own and own["status"] in BLOCKING:
+            continue
+        team = player_team.get(pid) or (own or {}).get("team")
+        changes = [t for t in (latest.get(team), own["changed_at"] if own else None) if t is not None]
+        seen = _ts(r.get("observed_at"))
+        if changes and (seen is None or seen < max(changes) + SETTLE):
+            continue
+        out.append(r)
+    return out
+
+
+def rotation(conn, teams: set[str]) -> tuple[dict[str, set[int]], dict[int, str]]:
+    """(team -> its 8 players with the most average minutes over their last 10 games,
+    player -> team of his latest game) for the given teams, from edge_player_games."""
+    if not teams:
+        return {}, {}
+    with conn.cursor() as cur:
+        cur.execute(
+            """WITH g AS (SELECT bdl_player_id, team, minutes, game_date,
+                                 row_number() OVER (PARTITION BY bdl_player_id ORDER BY game_date DESC) AS rn
+                          FROM edge_player_games),
+                    p AS (SELECT bdl_player_id, (array_agg(team ORDER BY game_date DESC))[1] AS team,
+                                 avg(minutes) AS mpg
+                          FROM g WHERE rn <= %s GROUP BY bdl_player_id)
+               SELECT bdl_player_id, team, mpg FROM p WHERE team = ANY(%s)""",
+            (ROTATION_GAMES, sorted(teams)))
+        rows = cur.fetchall()
+    conn.rollback()
+    player_team = {pid: team for pid, team, _ in rows}
+    rotations: dict[str, set[int]] = {}
+    for team in teams:
+        top = sorted((r for r in rows if r[1] == team), key=lambda r: r[2] or 0, reverse=True)[:ROTATION_SIZE]
+        rotations[team] = {r[0] for r in top}
+    return rotations, player_team
+
+
+def screen_conn(conn, rows: list[dict], now: datetime) -> list[dict]:
+    """screen() with news, rotations and teams read from the database."""
+    news = load(conn)
+    teams = {n["team"] for n in news.values()}
+    rotations, player_team = rotation(conn, teams)
+    return screen(rows, news, rotations, player_team)

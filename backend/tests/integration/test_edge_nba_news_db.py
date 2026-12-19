@@ -138,3 +138,36 @@ async def test_tick_polls_news_before_locking_picks(conn):
     out = await worker.tick(conn, _FakeOdds([]), Bdl(RAW), NOW.replace(hour=5), sports=[NBA])
     assert out["news"] == 1
     assert nba_news.load(conn)[7]["status"] == "Out"
+
+
+def _game(cur, pid, team, day, minutes):
+    cur.execute("""INSERT INTO edge_player_games (bdl_player_id, bdl_game_id, season, game_date, team, opponent,
+                                                  is_home, minutes, pts, reb, ast, fg3m, stl, blk, tov)
+                   VALUES (%s, %s, 2026, %s, %s, 'BOS', true, %s, 0, 0, 0, 0, 0, 0, 0)""",
+                (pid, 1000 + day, f"2026-12-{day:02d}", team, minutes))
+
+
+def test_rotation_top_eight_by_recent_minutes_and_latest_team(conn):
+    with conn.cursor() as cur:
+        for pid in range(1, 11):              # ten ATL players, pid 10 plays most
+            for day in range(1, 4):
+                _game(cur, pid, "ATL", day, 10 + pid)
+        _game(cur, 99, "ATL", 1, 40)           # traded: latest game is for MIA
+        _game(cur, 99, "MIA", 5, 40)
+    conn.commit()
+    rotations, team = nba_news.rotation(conn, {"ATL"})
+    assert rotations["ATL"] == {3, 4, 5, 6, 7, 8, 9, 10}
+    assert 99 not in team and 99 not in rotations["ATL"]  # traded to MIA: not an ATL player any more
+    assert team[5] == "ATL"
+
+
+def test_screen_conn_drops_price_before_teammate_news(conn):
+    with conn.cursor() as cur:
+        for pid in (1, 2):
+            _game(cur, pid, "ATL", 1, 30)
+    conn.commit()
+    nba_news.store(conn, parsed("Out", pid=2), NOW)
+    row = {"player": "P1", "bdl_player_id": 1, "observed_at": (NOW - timedelta(minutes=1)).isoformat()}
+    assert nba_news.screen_conn(conn, [row], NOW) == []
+    later = dict(row, observed_at=(NOW + timedelta(minutes=15)).isoformat())
+    assert nba_news.screen_conn(conn, [later], NOW) == [later]
