@@ -242,6 +242,19 @@ class BdlClient:
             self._teams = {t["id"]: t["abbreviation"] for t in data["data"]}
         return self._teams
 
+    async def player_injuries(self) -> list[dict]:
+        """Every player on BallDontLie's current NBA injury list (paged)."""
+        out, cursor = [], None
+        while True:
+            params = {"per_page": 100}
+            if cursor:
+                params["cursor"] = cursor
+            data = await self._get("player_injuries", params)
+            out += data["data"]
+            cursor = (data.get("meta") or {}).get("next_cursor")
+            if not cursor:
+                return out
+
     async def stats_for_date(self, d: date) -> list[dict]:
         out, cursor = [], None
         while True:

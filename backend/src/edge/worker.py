@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from src.config import settings
 from src.database import init_edge_tables
-from src.edge import grading, matchups, matchups_store, nfl_injuries, nightly, nfl_players, opportunities, players, rechecks, schedule, store, tagging
+from src.edge import grading, matchups, matchups_store, nba_news, nfl_injuries, nightly, nfl_players, opportunities, players, rechecks, schedule, store, tagging
 from src.edge.client import EdgeOddsClient, OddsApiError, Usage
 from src.edge.config import LINE_MARKETS, SportConfig, enabled_sports, state_key
 from src.edge.engine import price_quotes
@@ -118,6 +118,7 @@ async def tick(conn, client: EdgeOddsClient, bdl, now: datetime,
     out["pruned"] = prune_step(conn, now)
 
     if any(s.slug == "nba" for s in sports):
+        out["news"] = await nba_news.nba_news_step(conn, bdl, now)  # never raises; before picks lock
         try:
             out["nightly"] = nightly.maybe_lock(conn, now)
         except Exception as e:  # noqa: BLE001 - tonight's picks never block odds

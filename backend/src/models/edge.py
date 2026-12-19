@@ -446,3 +446,17 @@ class EdgeBlindPlay(Base):
     panel: Mapped[dict | None] = mapped_column(JSONB)
     commence_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class EdgeNbaStatus(Base):
+    """Current BallDontLie NBA injury status per player (news layer, spec 2026-12-19). changed_at moves
+    only when the status changes; a player who leaves the list becomes 'cleared'."""
+    __tablename__ = "edge_nba_status"
+    bdl_player_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    team: Mapped[str] = mapped_column(String(4), nullable=False)
+    player_name: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    return_date: Mapped[date | None] = mapped_column(Date)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
