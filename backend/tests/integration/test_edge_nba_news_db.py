@@ -189,3 +189,11 @@ def test_nightly_includes_todays_news(conn):
     assert [(n["event_id"], n["team"], n["player"], n["status"]) for n in got] == [
         ("g1", "BOS", "P1", "Questionable"), ("g1", "DET", "P2", "Out")]
     assert got[0]["changed_at"] == NOW.isoformat()
+
+
+def test_admin_status_reports_news_feed(conn):
+    from src.edge import views
+    store.set_state(conn, "news_error", "RuntimeError: boom", NOW)
+    store.set_state(conn, "nba:news_ok_at", NOW.isoformat(), NOW)
+    st = views.status(conn, NOW)
+    assert st["news_error"] == "RuntimeError: boom" and st["news_ok_at"] == NOW.isoformat()

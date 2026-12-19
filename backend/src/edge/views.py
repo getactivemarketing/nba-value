@@ -324,6 +324,8 @@ def status(conn, now: datetime) -> dict:
         "injuries_error": state.get("injuries_error") or None,
         "matchups_ok_at": state.get("nfl:matchups_ok_at"),
         "injuries_ok_at": state.get("nfl:injuries_ok_at"),
+        "news_error": state.get("news_error") or None,
+        "news_ok_at": state.get("nba:news_ok_at"),
     }
 
 
