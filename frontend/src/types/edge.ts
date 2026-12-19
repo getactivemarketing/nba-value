@@ -69,10 +69,12 @@ export interface NightlyRecord {
   top: { n: number; wins: number; losses: number; units: number };
   parlay: { n: number; wins: number; units: number };
 }
+export interface NightlyNews { event_id: string; team: string; player: string; status: string; changed_at: string }
 export interface NightlyResponse {
   slate_date: string; next_lock_at: string | null; locks_at: string | null;
   tonight: NightlyCard | null; history: NightlyCard[];
   record: NightlyRecord; legacy_record: NightlyRecord & { first: string | null; last: string | null };
+  news?: NightlyNews[];
 }
 
 export interface BlindPanel {

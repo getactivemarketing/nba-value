@@ -28,6 +28,7 @@ from psycopg2.extras import RealDictCursor
 
 from src.config import settings
 from src.edge import nba_news, views
+from src.edge.teams import ABBR_BY_NAME
 from src.edge.config import NBA, SportConfig
 from src.edge.engine import american_to_decimal, prob_to_american
 from src.edge.grading import profit_units
@@ -337,6 +338,32 @@ def _next_lock_at(conn, now: datetime, sport: SportConfig, today: date) -> str |
     return _iso(pending[0].lock_at) if pending and pending[0].lock_at > now else None
 
 
+_SEVERITY = {"Out": 0, "Doubtful": 1, "Questionable": 2, "Day-To-Day": 3}
+
+
+def todays_news(conn, sport: SportConfig, day: date) -> list[dict]:
+    """Injury statuses (not 'cleared') for both teams of each of the day's games, by game, team, severity."""
+    lo, hi = _day_bounds(day)
+    with conn.cursor() as cur:
+        cur.execute("""SELECT event_id, home_team, away_team, commence_time FROM edge_events WHERE sport = %s
+                       AND status <> 'unavailable' AND commence_time >= %s AND commence_time < %s""",
+                    (sport.key, lo, hi))
+        games = cur.fetchall()
+    conn.rollback()
+    by_team = {}
+    for eid, home, away, tip in games:
+        for name in (home, away):
+            if ABBR_BY_NAME.get(name):
+                by_team[ABBR_BY_NAME[name]] = (tip, eid)
+    out = [{"event_id": by_team[n["team"]][1], "team": n["team"], "player": n["player_name"], "status": n["status"],
+            "changed_at": n["changed_at"].astimezone(timezone.utc).isoformat(), "_tip": by_team[n["team"]][0]}
+           for n in nba_news.load(conn).values() if n["team"] in by_team and n["status"] != nba_news.CLEARED]
+    out.sort(key=lambda n: (n["_tip"], n["event_id"], n["team"], _SEVERITY.get(n["status"], 9), n["player"] or ""))
+    for n in out:
+        del n["_tip"]
+    return out
+
+
 def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> dict:
     """Tonight's card by wave (and when the next wave locks), recent cards, and two records: the per-game
     picks and the frozen Top 5 (rows locked before waves existed), each over all time."""
@@ -367,4 +394,5 @@ def nightly(conn, now: datetime, sport: SportConfig = NBA, days: int = 30) -> di
     return {"slate_date": today.isoformat(), "next_lock_at": next_lock, "locks_at": next_lock,
             "tonight": tonight, "history": [c for c in cards if c is not tonight],
             "record": _record(_cards([r for r in past if r["wave"] is not None])),
-            "legacy_record": legacy_record}
+            "legacy_record": legacy_record,
+            "news": todays_news(conn, sport, today) if sport.slug == "nba" else []}

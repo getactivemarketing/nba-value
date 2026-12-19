@@ -23,6 +23,28 @@ const base: NightlyResponse = {
 const show = (data: NightlyResponse) => render(<MemoryRouter><NightlyCard data={data} /></MemoryRouter>);
 
 describe('NightlyCard', () => {
+  it('shows tonight\'s injury report by team, worst status first', () => {
+    show({ ...base, news: [
+      { event_id: 'g1', team: 'BOS', player: 'Jaylen Brown', status: 'Out', changed_at: '2026-11-11T20:00:00+00:00' },
+      { event_id: 'g1', team: 'BOS', player: 'Al Horford', status: 'Questionable', changed_at: '2026-11-11T21:00:00+00:00' },
+      { event_id: 'g1', team: 'TOR', player: 'RJ Barrett', status: 'Day-To-Day', changed_at: '2026-11-11T21:00:00+00:00' },
+    ] });
+    expect(screen.getByText('Injury report')).toBeTruthy();
+    expect(screen.getByText('BOS')).toBeTruthy();
+    expect(screen.getByText(/Out: Jaylen Brown · Questionable: Al Horford/)).toBeTruthy();
+    expect(screen.getByText(/Day-To-Day: RJ Barrett/)).toBeTruthy();
+  });
+
+  it('hides the injury report when there is no news', () => {
+    show({ ...base, news: [] });
+    expect(screen.queryByText('Injury report')).toBeNull();
+  });
+
+  it('says picks lock 30 minutes before tip after injury news', () => {
+    show(base);
+    expect(screen.getByText(/locked 30 minutes before tip, after the injury report/)).toBeTruthy();
+  });
+
   it('says when the next picks lock', () => {
     show({ ...base, next_lock_at: '2026-11-11T23:10:00+00:00' });
     expect(screen.getByText("Tonight's Picks")).toBeTruthy();

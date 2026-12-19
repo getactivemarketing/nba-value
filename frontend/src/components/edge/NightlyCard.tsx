@@ -1,6 +1,6 @@
 // frontend/src/components/edge/NightlyCard.tsx
 import { Link } from 'react-router-dom';
-import type { NightlyCard as Card, NightlyLeg, NightlyParlay, NightlyRecord, NightlyResponse } from '@/types/edge';
+import type { NightlyCard as Card, NightlyLeg, NightlyNews, NightlyParlay, NightlyRecord, NightlyResponse } from '@/types/edge';
 import { bookLabel, fmtAmerican, fmtEv } from '@/lib/edgeFormat';
 import { FormCell } from './FormCell';
 
@@ -101,6 +101,26 @@ function CardBody({ card }: { card: Card }) {
   );
 }
 
+function InjuryReport({ news }: { news: NightlyNews[] }) {
+  const teams: { team: string; text: string }[] = [];
+  for (const n of news) {  // server order: by game, team, worst status first
+    const t = teams[teams.length - 1];
+    const part = `${n.status}: ${n.player}`;
+    if (t && t.team === n.team) t.text += ` · ${part}`;
+    else teams.push({ team: n.team, text: part });
+  }
+  return (
+    <div className="mt-3">
+      <SubLabel>Injury report</SubLabel>
+      <ul className="mt-1 space-y-0.5 text-xs font-mono text-[#94a3b8]">
+        {teams.map((t) => (
+          <li key={t.team}><span className="text-[#f1f5f9]">{t.team}</span> <span>{t.text}</span></li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const fmtRecord = (r: NightlyRecord) =>
   `${r.top.wins}-${r.top.losses} (${fmtUnits(r.top.units)}) · parlays ${r.parlay.wins} of ${r.parlay.n} hit (${fmtUnits(r.parlay.units)})`;
 
@@ -113,9 +133,11 @@ export function NightlyCard({ data }: { data: NightlyResponse }) {
     <section className="mt-8 rounded-lg border border-[#1e293b] bg-[#0b0e14] p-4">
       <h2 className="text-base font-black font-mono text-[#f1f5f9]">Tonight's Picks</h2>
       <p className="mt-1 text-xs text-[#94a3b8]">
-        One pick per game, locked an hour before tip. Likely winners (55%+) first, 5+ books behind the price, no cold picks.
+        One pick per game, locked 30 minutes before tip, after the injury report. Likely winners (55%+) first, 5+ books
+        behind the price, no cold picks, no player who may sit, no price seen before news on his team.
       </p>
       {hasTonight && tonight && <div className="mt-3"><CardBody card={tonight} /></div>}
+      {(data.news ?? []).length > 0 && <InjuryReport news={data.news ?? []} />}
       {next_lock_at && (
         <div className="mt-3 text-xs font-mono text-[#94a3b8]">Next picks lock at {fmtTime(next_lock_at)}</div>
       )}

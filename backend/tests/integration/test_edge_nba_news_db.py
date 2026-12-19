@@ -171,3 +171,21 @@ def test_screen_conn_drops_price_before_teammate_news(conn):
     assert nba_news.screen_conn(conn, [row], NOW) == []
     later = dict(row, observed_at=(NOW + timedelta(minutes=15)).isoformat())
     assert nba_news.screen_conn(conn, [later], NOW) == [later]
+
+
+def test_nightly_includes_todays_news(conn):
+    """Injury news for teams on today's slate, by game; cleared players and other teams left out."""
+    from src.edge import nightly
+    tip = datetime(2026, 12, 20, 0, 10, tzinfo=timezone.utc)  # 7:10 pm ET on 12-19
+    store.upsert_events(conn, [{"event_id": "g1", "sport": "basketball_nba", "home_team": "Boston Celtics",
+                                "away_team": "Detroit Pistons", "commence_time": tip}])
+    def p(pid, team, status):
+        return {pid: {"team": team, "player_name": f"P{pid}", "status": status, "description": None,
+                      "return_date": None}}
+    nba_news.store(conn, {**p(1, "BOS", "Questionable"), **p(2, "DET", "Out"), **p(3, "LAL", "Out"),
+                          **p(4, "BOS", "Out")}, NOW)
+    nba_news.store(conn, {**p(1, "BOS", "Questionable"), **p(2, "DET", "Out"), **p(3, "LAL", "Out")}, LATER)
+    got = nightly.nightly(conn, NOW)["news"]
+    assert [(n["event_id"], n["team"], n["player"], n["status"]) for n in got] == [
+        ("g1", "BOS", "P1", "Questionable"), ("g1", "DET", "P2", "Out")]
+    assert got[0]["changed_at"] == NOW.isoformat()
